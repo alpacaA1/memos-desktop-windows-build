@@ -1,0 +1,183 @@
+/**
+ * Desktop Memo & Todo Editor Styles
+ */
+
+/* ─── 编辑器区域 ─── */
+.memo-editor {
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capture-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--secondary);
+}
+
+.capture-mode-tabs.is-header {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 4px;
+}
+
+.capture-mode-tabs.is-header button {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.capture-mode-tabs button {
+  min-height: 28px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.capture-mode-tabs button.is-active {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+
+.memo-textarea {
+  width: 100%;
+  max-width: 100%;
+  min-height: 140px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--foreground);
+  background: var(--card);
+}
+
+.memo-textarea::placeholder {
+  color: var(--muted-foreground);
+}
+
+.memo-textarea:focus {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px var(--interactive-soft);
+}
+
+.memo-source-context {
+  min-height: 15px;
+  color: var(--secondary-foreground);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.memo-source-context {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.memo-textarea.is-todo {
+  flex: 1;
+  min-height: 80px;
+  max-height: none;
+  resize: none;
+  overflow-y: auto;
+}
+
+.memo-composer {
+  display: contents;
+}
+
+.todo-composer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.todo-composer .memo-actions {
+  justify-content: flex-end;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ─── 来源信息 ─── */
+.memo-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--secondary);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--secondary-foreground);
+  overflow: hidden;
+}
+
+.memo-source-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+}
+
+.memo-source-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ─── 操作栏 ─── */
+.memo-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memo-shortcut-hint {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  user-select: none;
+  -webkit-user-select: none;
+  padding-left: 2px;
+}
+
+/* ─── 状态提示 ─── */
+.status-message {
+  padding: 8px 16px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.status-message.is-error {
+  color: var(--destructive);
+  background: var(--danger-soft);
+}
+
+.status-message.is-success {
+  color: var(--success);
+  background: var(--success-soft);
+}

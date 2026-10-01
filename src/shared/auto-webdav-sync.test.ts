@@ -1,0 +1,50 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), sync: vi.fn(), settings: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
+vi.mock('./storage-adapter', () => ({ usesNativeRecordStore: () => true }))
+vi.mock('./settings', () => ({ getSettings: mocks.settings }))
+vi.mock('./webdav-sync', () => ({ syncWebDavOnce: mocks.sync }))
+
+beforeEach(() => {
+  vi.resetModules()
+  vi.clearAllMocks()
+  vi.useFakeTimers()
+  localStorage.clear()
+  mocks.settings.mockResolvedValue({ localMemosDir: '/preview' })
+  mocks.sync.mockResolvedValue({ uploaded: 1, remaining: 0, imported: 1, markdownFailures: 0, conflicts: 0 })
+})
+afterEach(() => vi.useRealTimers())
+
+describe('automatic WebDAV scheduling', () => {
+  it('persists supported local intervals and falls back when stored values are invalid', async () => {
+    const { getAutoSyncPreferences, saveAutoSyncPreferences } = await import('./auto-webdav-sync')
+    expect(getAutoSyncPreferences()).toEqual({ minIntervalSeconds: 30, remotePollMinutes: 5 })
+    saveAutoSyncPreferences({ minIntervalSeconds: 120, remotePollMinutes: 10 })
+    expect(getAutoSyncPreferences()).toEqual({ minIntervalSeconds: 120, remotePollMinutes: 10 })
+    localStorage.setItem('memos_webdav_auto_sync_preferences', '{"minIntervalSeconds":3,"remotePollMinutes":1}')
+    expect(getAutoSyncPreferences()).toEqual({ minIntervalSeconds: 30, remotePollMinutes: 5 })
+  })
+
+  it('uses the selected intervals and invokes sync without exposing a password to the frontend', async () => {
+    mocks.invoke.mockResolvedValueOnce({ configured: false, username: null })
+      .mockResolvedValue({ configured: true, username: 'a@example.com' })
+    const { startAutoWebDavSync, notifyAutoSyncSettingsChanged, saveAutoSyncPreferences } = await import('./auto-webdav-sync')
+    saveAutoSyncPreferences({ minIntervalSeconds: 120, remotePollMinutes: 10 })
+    startAutoWebDavSync()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(mocks.sync).not.toHaveBeenCalled()
+    notifyAutoSyncSettingsChanged()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'memos_webdav_auto_sync_settings_changed' }))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.sync).toHaveBeenCalledWith(undefined, undefined, '/preview')
+    expect(mocks.invoke).toHaveBeenCalledWith('get_webdav_credential_status')
+    window.dispatchEvent(new Event('memos_local_record_changed'))
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(mocks.sync).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.sync).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(mocks.sync).toHaveBeenCalledTimes(3)
+  })
+})

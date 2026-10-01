@@ -1,0 +1,27 @@
+.date-picker, .choice-picker { position: relative; flex: none; }
+.date-picker-trigger, .choice-picker-trigger { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 6px; border-radius: 5px; background: transparent; color: var(--foreground); font-size: 12px; white-space: nowrap; }
+.date-picker-trigger:hover, .choice-picker-trigger:hover, .date-picker-trigger.is-open, .choice-picker-trigger[aria-expanded="true"] { background: var(--accent); }
+.date-picker-trigger svg { width: 15px; height: 15px; flex: none; color: var(--secondary-foreground); }
+.date-picker-popover, .choice-picker-menu { position: absolute; z-index: 5; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 10px 28px rgb(20 27 38 / .17); color: var(--foreground); }
+.date-picker-popover { top: calc(100% + 6px); left: 0; width: min(260px, calc(100vw - 36px)); padding: 12px; }
+.date-picker.is-above .date-picker-popover { top: auto; bottom: calc(100% + 6px); }
+.date-picker-heading { display: flex; align-items: center; justify-content: space-between; min-height: 26px; margin-bottom: 6px; }
+.date-picker-heading strong { font-size: 14px; font-weight: 600; }
+.date-picker-heading > div { display: flex; gap: 2px; }
+.date-picker-heading button { width: 26px; height: 26px; padding: 0; border-radius: 5px; background: transparent; color: var(--secondary-foreground); font-size: 22px; line-height: 1; }
+.date-picker-heading button:hover, .date-picker-days button:hover, .date-picker-footer button:hover { background: var(--accent); color: var(--foreground); }
+.date-picker-weekdays, .date-picker-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.date-picker-weekdays { margin-bottom: 4px; color: var(--secondary-foreground); font-size: 11px; }
+.date-picker-weekdays span { height: 22px; line-height: 22px; }
+.date-picker-days button { width: 28px; height: 28px; justify-self: center; padding: 0; border-radius: 5px; background: transparent; color: var(--foreground); font-size: 12px; }
+.date-picker-days button.is-outside { color: var(--muted-foreground); }
+.date-picker-days button.is-selected, .date-picker-days button.is-selected:hover { background: var(--interactive-soft); color: var(--interactive); font-weight: 600; }
+.date-picker-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 5px; }
+.date-picker-footer button { padding: 2px 5px; border-radius: 5px; background: transparent; color: var(--interactive); font-size: 12px; }
+.choice-picker-trigger { min-width: 58px; justify-content: space-between; gap: 10px; }
+.choice-picker-trigger > span:last-child { color: var(--secondary-foreground); font-size: 15px; line-height: 1; }
+.choice-picker-menu { top: calc(100% + 4px); left: 0; min-width: 100px; padding: 4px; }
+.choice-picker-menu button { width: 100%; display: flex; align-items: center; gap: 5px; padding: 6px 8px; border-radius: 5px; background: transparent; color: var(--foreground); font-size: 12px; text-align: left; white-space: nowrap; }
+.choice-picker-menu button span { width: 13px; color: var(--interactive); }
+.choice-picker-menu button:hover, .choice-picker-menu button:focus-visible, .choice-picker-menu button.is-selected { background: var(--interactive-soft); }
+.date-picker button:focus-visible, .choice-picker button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }

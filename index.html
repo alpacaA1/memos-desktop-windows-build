@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Memos Desktop</title>
+    <script>
+      window.onerror = function(msg, url, line, col, error) {
+        var el = document.getElementById('root') || document.body;
+        el.innerHTML = '<div style="color:#ef4444;background:#fff;padding:24px;font-family:-apple-system,sans-serif;font-size:13px;line-height:1.5;box-sizing:border-box;height:100%;overflow:auto;">' +
+          '<h3 style="margin:0 0 10px;font-size:16px;">渲染错误 (Error)</h3>' +
+          '<p style="margin:0 0 6px;font-weight:bold;">' + msg + '</p>' +
+          '<p style="margin:0 0 12px;color:#64748b;font-size:12px;">' + url + ':' + line + ':' + col + '</p>' +
+          '<pre style="background:#f1f5f9;padding:10px;border-radius:6px;overflow:auto;font-size:11px;">' + (error && error.stack ? error.stack : 'No stack trace') + '</pre>' +
+          '</div>';
+      };
+      window.addEventListener('unhandledrejection', function(event) {
+        console.error('Unhandled Promise Rejection:', event.reason);
+      });
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/desktop/main.tsx"></script>
+  </body>
+</html>

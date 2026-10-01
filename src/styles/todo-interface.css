@@ -1,0 +1,124 @@
+.todo-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--card); }
+.todo-calendar-heading { min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px; }
+.todo-calendar-heading strong { color: var(--foreground); font-size: 16px; font-weight: 600; white-space: nowrap; }
+.todo-calendar-heading > div { display: flex; align-items: center; gap: 6px; }
+.todo-calendar-heading button { min-width: 30px; height: 30px; padding: 0 9px; border-radius: 7px; background: transparent; color: var(--secondary-foreground); font-size: 13px; }
+.todo-calendar-heading button:hover { background: var(--accent); color: var(--foreground); }
+
+.todo-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  background: var(--card);
+  box-shadow: 0 1px 4px rgb(38 61 92 / 0.11);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
+  transition: opacity 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+.todo-task + .todo-task { margin-top: 5px; }
+.todo-task:hover { box-shadow: 0 2px 7px rgb(38 61 92 / 0.15); }
+.todo-task.has-context-menu { background: var(--surface-hover); }
+.todo-task:active { cursor: grabbing; }
+.todo-task.is-dragging {
+  opacity: 0.4;
+  box-shadow: 0 4px 12px rgb(38 61 92 / 0.2);
+}
+.todo-task.is-drop-target {
+  background: color-mix(in oklch, var(--interactive-soft) 70%, transparent);
+  transform: translateY(2px);
+}
+.todo-task-text { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--foreground); font-size: 12px; line-height: 1.5; text-align: left; cursor: grab; -webkit-user-drag: element; }
+.todo-task-text:active { cursor: grabbing; }
+.todo-task-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.todo-task-text:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.todo-task.is-complete .todo-task-text { color: var(--secondary-foreground); text-decoration: line-through; }
+.todo-context-menu { position: fixed; z-index: 90; min-width: 176px; padding: 4px; border: 1px solid var(--surface-hover); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgb(20 27 38 / .14); }
+.todo-context-menu button { width: 100%; min-height: 32px; display: flex; align-items: center; padding: 0 9px; border-radius: 5px; background: transparent; color: var(--foreground); font-size: 12px; text-align: left; }
+.todo-context-menu button.is-destructive { color: #a4534b; }
+.todo-context-menu button:hover, .todo-context-menu button:focus-visible { background: var(--accent); outline: 0; }
+
+.todo-calendar-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; margin: 0 16px 16px; }
+.todo-weekdays { flex: none; min-width: 910px; display: grid; grid-template-columns: repeat(7, minmax(130px, 1fr)); }
+.todo-weekdays span { padding: 5px 0 10px; color: var(--secondary-foreground); font-size: 12px; text-align: center; }
+.todo-week-grid { flex: 1; min-width: 910px; display: grid; grid-template-columns: repeat(7, minmax(130px, 1fr)); }
+.todo-week-grid.is-dragging-task .todo-day-create { pointer-events: none; }
+.todo-day {
+  min-width: 0;
+  padding: 0 5px 12px;
+  transition: background 0.15s ease, outline-color 0.15s ease;
+}
+.todo-day.is-today { background: var(--interactive-soft); border-radius: 2px; }
+.todo-day.is-drop-target {
+  background: var(--interactive-soft);
+  outline: 2px dashed var(--ring);
+  outline-offset: -2px;
+  border-radius: 2px;
+}
+.todo-day h2 { min-height: 48px; padding: 11px 7px 0; color: var(--foreground); font-size: 15px; font-weight: 500; text-align: right; white-space: nowrap; }
+.todo-day.is-outside-month h2 { color: var(--secondary-foreground); }
+.todo-day.is-today h2 { color: var(--ring); font-weight: 600; }
+.todo-day-create { width: 100%; min-height: 34px; margin-bottom: 7px; padding: 8px 9px; border: 0; border-radius: 5px; background: transparent; color: var(--secondary-foreground); font-size: 11px; line-height: 18px; text-align: left; cursor: pointer; opacity: 0; }
+.todo-day:hover .todo-day-create, .todo-day:focus-within .todo-day-create { opacity: 1; }
+.todo-day-create:hover, .todo-day-create:focus-visible { background: var(--interactive-soft); color: var(--foreground); }
+.todo-day-create span { font-size: 14px; vertical-align: -1px; }
+.todo-day .todo-task { margin-bottom: 6px; }
+.todo-day .todo-task-text { font-size: 11px; }
+
+.todo-editor-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: rgb(20 27 38 / 0.34); }
+.todo-editor { width: min(470px, 100%); max-height: calc(100vh - 40px); overflow: visible; border-radius: 10px; background: var(--card); color: var(--foreground); box-shadow: 0 16px 40px rgb(20 27 38 / 0.2); user-select: text; }
+.todo-editor form { min-height: min(300px, calc(100vh - 40px)); display: flex; flex-direction: column; padding: 26px; }
+.todo-editor-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.todo-editor-heading h2 { font-size: 17px; font-weight: 600; }
+.todo-editor-close { width: 28px; height: 28px; padding: 0; border-radius: 5px; background: transparent; color: var(--secondary-foreground); font-size: 23px; line-height: 1; }
+.todo-editor-close:hover, .todo-editor-cancel:hover { background: var(--accent); color: var(--foreground); }
+.todo-editor-text { flex: 1; width: 100%; min-height: 120px; padding: 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--foreground); font: inherit; font-size: 14px; line-height: 1.5; }
+.todo-editor-text::placeholder { color: var(--secondary-foreground); }
+.todo-editor-footer, .todo-editor-meta, .todo-editor-actions { display: flex; align-items: center; }
+.todo-editor-footer { justify-content: space-between; gap: 16px; }
+.todo-editor-meta { gap: 20px; min-width: 0; }
+.todo-editor-date .date-picker-trigger { min-height: 36px; padding: 4px 0; color: var(--secondary-foreground); font-size: 13px; }
+.todo-editor-date .date-picker-trigger:hover, .todo-editor-date .date-picker-trigger.is-open { background: transparent; color: var(--foreground); }
+.todo-editor-date .date-picker-trigger svg { width: 17px; height: 17px; }
+.todo-editor-status { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 0; border: 0; border-radius: 5px; background: transparent; color: var(--secondary-foreground); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.todo-editor-status-mark { width: 18px; height: 18px; display: grid; place-items: center; flex: none; border: 1.5px solid var(--secondary-foreground); border-radius: 50%; font-size: 12px; line-height: 1; }
+.todo-editor-status.is-complete .todo-editor-status-mark { border-color: var(--interactive); background: var(--interactive); color: var(--card); }
+.todo-editor-status:hover { color: var(--foreground); }
+.todo-editor-actions { justify-content: flex-end; gap: 8px; flex: none; }
+.todo-editor-actions button { min-width: 56px; min-height: 36px; padding: 0 12px; border-radius: 5px; font-size: 13px; }
+.todo-editor-cancel { background: transparent; color: var(--secondary-foreground); }
+.todo-editor-actions .todo-editor-save { min-width: 72px; background: var(--interactive); color: var(--card); }
+.todo-editor-save:hover:not(:disabled) { opacity: 0.9; }
+.todo-editor-save:disabled { opacity: 0.45; cursor: not-allowed; }
+.todo-editor button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.todo-search-title { padding: 24px 28px 14px; font-size: 15px; font-weight: 600; }
+.todo-search-results { overflow-y: auto; padding: 0 22px 22px; }
+.todo-search-result { display: flex; align-items: flex-start; gap: 12px; max-width: 640px; padding: 3px 0; }
+.todo-search-result time { width: 60px; flex: none; padding-top: 8px; color: var(--secondary-foreground); font-size: 11px; }
+.todo-search-result .todo-task { flex: 1; min-width: 0; }
+.todo-search-results > p { padding: 8px; color: var(--secondary-foreground); font-size: 12px; }
+
+@media (max-width: 800px) {
+  .todo-calendar-heading { padding: 0 14px; }
+  .todo-calendar-scroll { margin: 0 8px 8px; }
+}
+
+@media (max-width: 500px) {
+  .todo-editor form { padding: 22px; }
+  .todo-editor-heading { margin-bottom: 28px; }
+  .todo-editor-text { font-size: 16px; }
+  .todo-editor-date .date-picker-trigger, .todo-editor-status { font-size: 13px; }
+  .todo-editor-meta { gap: 18px; }
+  .todo-editor-actions button { font-size: 13px; }
+  .todo-editor-footer { align-items: flex-start; flex-direction: column; }
+  .todo-editor-actions { align-self: flex-end; }
+}

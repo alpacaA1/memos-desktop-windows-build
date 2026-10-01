@@ -1,0 +1,79 @@
+.main-settings { flex: 1; min-height: 0; display: flex; background: var(--card); }
+.main-settings-nav { width: 220px; flex: none; display: flex; flex-direction: column; gap: 4px; padding: 24px 12px; background: var(--surface-sidebar); }
+.main-settings-nav button { width: 100%; min-height: 38px; padding: 0 14px; border-radius: 8px; background: transparent; color: var(--secondary-foreground); text-align: left; font-size: 13px; }
+.main-settings-nav button:hover { background: var(--surface-hover); color: var(--foreground); }
+.main-settings-nav button.is-selected { background: var(--interactive-soft); color: var(--foreground); font-weight: 600; }
+.main-settings-nav button.is-about { margin-top: auto; }
+.main-settings-content { flex: 1; min-width: 0; overflow-y: auto; scroll-behavior: smooth; }
+.main-settings-content.is-about { background: var(--surface-sidebar); }
+.main-settings-form { width: min(840px, 100%); box-sizing: border-box; padding: 24px 40px 32px; }
+.main-settings-form[hidden] { display: none; }
+.main-settings-form h1 { margin: 0 0 18px; font-size: 24px; font-weight: 600; }
+.main-settings-section { padding: 0; margin: 0 0 28px; scroll-margin-top: 24px; }
+.main-settings-section h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.main-settings-row { min-height: 46px; display: grid; grid-template-columns: 190px minmax(0, 1fr); align-items: center; gap: 16px; color: var(--foreground); font-size: 13px; }
+.main-settings-row > span, .main-settings-row > label { min-width: 0; }
+.main-settings-row-copy { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; }
+.main-settings-row-copy small { color: var(--secondary-foreground); font-size: 11px; line-height: 1.4; }
+.main-settings-row > input, .main-settings-row select, .main-settings-field-with-action input { width: 100%; min-width: 0; box-sizing: border-box; height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--surface-sidebar); color: var(--foreground); font: inherit; }
+.main-settings-select-wrap { position: relative; min-width: 0; }
+.main-settings-row select { appearance: none; padding-right: 34px; cursor: pointer; }
+.main-settings-select-wrap svg { position: absolute; top: 50%; right: 11px; width: 15px; height: 15px; transform: translateY(-50%); pointer-events: none; color: var(--secondary-foreground); }
+.main-settings-field-with-action { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.main-settings-field-with-action button { height: 36px; flex: none; padding: 0 12px; border: 0; border-radius: 7px; background: var(--surface-sidebar); color: var(--foreground); font-size: 12px; }
+.main-settings-field-with-action button:hover { background: var(--surface-hover); }
+.main-settings-storage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.main-settings-storage-actions button { min-height: 32px; padding: 0 12px; border-radius: 7px; background: var(--surface-sidebar); color: var(--foreground); font-size: 12px; }
+.main-settings-storage-actions button:hover { background: var(--surface-hover); }
+.main-settings-storage-actions button:nth-child(2) { background: var(--interactive-soft); }
+.main-settings-storage-actions button:disabled { opacity: 0.55; cursor: wait; }
+.main-settings-storage-summary { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 0 206px; color: var(--secondary-foreground); font-size: 12px; line-height: 1.5; }
+.main-settings-storage-summary strong { color: var(--foreground); font-weight: 500; }
+.main-settings-backup-path { margin: 8px 0 0 206px; color: var(--secondary-foreground); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.main-settings-backup-path code { color: var(--foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.main-settings-sync-note { margin: 0 0 8px 206px; color: var(--secondary-foreground); font-size: 12px; line-height: 1.5; }
+.main-settings-sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0 0 206px; color: var(--secondary-foreground); font-size: 11px; }
+.main-settings-sync-actions button { min-height: 34px; padding: 0 14px; border-radius: 7px; background: var(--interactive-soft); color: var(--ring); font-size: 12px; font-weight: 600; }
+.main-settings-sync-actions button.is-muted { background: var(--surface-sidebar); color: var(--secondary-foreground); }
+.main-settings-sync-actions button:disabled { opacity: 0.55; cursor: wait; }
+.main-settings-sync-result { margin: 8px 0 0 206px; color: var(--secondary-foreground); font-size: 12px; line-height: 1.5; }
+.main-settings-restore-panel { margin: 8px 0 0 206px; color: var(--secondary-foreground); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.main-settings-restore-panel p { margin: 6px 0; }
+.main-settings-restore-selector { display: flex; flex-wrap: wrap; gap: 8px; }
+.main-settings-restore-selector select { min-width: 0; flex: 1; max-width: 100%; height: 32px; border: 1px solid var(--surface-hover); border-radius: 7px; background: var(--card); color: var(--foreground); font: inherit; }
+.main-settings-restore-selector button { min-height: 32px; padding: 0 12px; border-radius: 7px; background: var(--surface-sidebar); color: var(--foreground); }
+.main-settings-restore-reload { margin-left: 8px; min-height: 28px; padding: 0 10px; border-radius: 7px; background: var(--interactive-soft); color: var(--ring); }
+.delete-confirm-actions button.is-primary { background: var(--interactive-soft); color: var(--ring); }
+.main-settings-switch { justify-self: end; width: 40px; height: 24px; padding: 2px; border-radius: 999px; background: var(--muted-foreground); transition: background 150ms ease; }
+.main-settings-switch.is-on { background: var(--ring); }
+.main-settings-switch:disabled { cursor: wait; opacity: 0.55; }
+.main-settings-switch span { display: block; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.18); transition: transform 150ms ease; }
+.main-settings-switch.is-on span { transform: translateX(16px); }
+.main-settings-footer { display: flex; justify-content: flex-end; }
+.main-settings-footer button { min-width: 100px; height: 36px; padding: 0 16px; border-radius: 7px; background: var(--foreground); color: var(--card); font-size: 13px; font-weight: 600; }
+.main-settings-footer button:disabled { opacity: 0.55; }
+.main-settings-about { min-height: 100%; display: flex; flex-direction: column; gap: 24px; padding: 24px 40px 32px; }
+.main-settings-about-header h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.main-settings-about-header p { margin-top: 3px; color: var(--secondary-foreground); font-size: 13px; }
+.main-settings-about-panel { flex: 1; min-height: 490px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 32px; border: 1px solid var(--surface-hover); border-radius: 12px; background: var(--card); }
+.main-settings-about-brand { display: flex; flex-direction: column; align-items: center; max-width: 560px; text-align: center; }
+.main-settings-about-brand h2 { margin: 18px 0 0; font-size: 30px; font-weight: 600; letter-spacing: -0.02em; text-wrap: balance; }
+.main-settings-about-brand p { margin-top: 8px; color: var(--secondary-foreground); font-size: 16px; line-height: 1.6; text-wrap: pretty; }
+.main-settings-about-details { width: min(580px, 100%); margin: 36px 0 0; padding: 4px 24px; border-radius: 8px; background: var(--surface-sidebar); }
+.main-settings-about-details > div { min-height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 14px; }
+.main-settings-about-details > div + div { border-top: 1px solid var(--surface-hover); }
+.main-settings-about-details dt { color: var(--secondary-foreground); }
+.main-settings-about-details dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.main-settings :is(button, input, select):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (max-width: 800px) {
+  .main-settings-nav { width: 160px; padding: 18px 8px; }
+  .main-settings-form { padding: 24px; }
+  .main-settings-about { padding: 24px; }
+  .main-settings-about-panel { padding: 32px 24px; }
+  .main-settings-row { grid-template-columns: 135px minmax(0, 1fr); gap: 12px; }
+  .main-settings-storage-summary, .main-settings-backup-path, .main-settings-restore-panel, .main-settings-sync-note, .main-settings-sync-actions, .main-settings-sync-result { margin-left: 147px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .main-settings-content { scroll-behavior: auto; }
+  .main-settings-switch, .main-settings-switch span { transition: none; }
+}

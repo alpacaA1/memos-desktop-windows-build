@@ -1,0 +1,458 @@
+/**
+ * Desktop Floating Window Styles
+ * Support macOS Vibrancy + Frosted Glass + Search & History Drawer
+ */
+
+:root {
+  --desktop-bg: oklch(0.995 0.004 90);
+  --desktop-card-bg: oklch(0.995 0.004 90);
+  --desktop-border: oklch(0.67 0.008 85 / 0.22);
+  --desktop-subview-bg: oklch(0.985 0.006 90);
+  --desktop-shadow: 0 12px 32px rgba(35, 32, 26, 0.16), 0 2px 8px rgba(35, 32, 26, 0.06);
+}
+
+[data-theme='dark'] {
+  --desktop-bg: oklch(0.22 0.009 80);
+  --desktop-card-bg: oklch(0.22 0.009 80);
+  --desktop-border: oklch(0.82 0.008 90 / 0.14);
+  --desktop-subview-bg: oklch(0.18 0.008 80);
+  --desktop-shadow: 0 14px 34px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
+/* ─── 浮动气泡 (折叠态：纯净悬浮图标) ─── */
+.desktop-bubble-container {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent !important;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+}
+
+.desktop-bubble-container.is-dragging {
+  cursor: grabbing;
+}
+
+.desktop-bubble-btn {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent !important;
+  box-shadow: none !important;
+  cursor: inherit;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  outline: none;
+}
+
+.desktop-bubble-btn:hover {
+  transform: scale(1.06);
+}
+
+.desktop-bubble-btn:active {
+  transform: scale(0.94);
+}
+
+.desktop-bubble-btn img {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  display: block;
+  flex-shrink: 0;
+  pointer-events: none;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 3px rgba(35, 33, 29, 0.18));
+}
+
+/* ─── 展开卡片面板 ─── */
+.desktop-panel-card {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  background: var(--desktop-bg);
+  border: 1px solid var(--desktop-border);
+  border-radius: 12px;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.desktop-header-drag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--desktop-border);
+  cursor: default;
+  min-width: 0;
+  gap: 8px;
+}
+
+.desktop-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.desktop-header-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.desktop-body-container {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.desktop-body-container::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.desktop-body-container .memo-editor.is-todo {
+  flex: 1;
+  min-height: 0;
+}
+
+.desktop-body-container .memo-editor.is-memo {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.desktop-body-container .memo-editor.is-memo .memo-composer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 12px;
+}
+
+.desktop-body-container .memo-editor .memo-textarea {
+  flex: 1;
+  min-height: 96px;
+  max-height: none;
+  resize: none;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--desktop-card-bg);
+}
+
+.desktop-body-container .memo-editor .memo-textarea:focus {
+  border-color: transparent;
+  box-shadow: none;
+  background: var(--card);
+}
+
+.desktop-body-container .memo-editor .btn-primary {
+  border-radius: 4px;
+}
+
+.desktop-body-container .memo-editor .btn-primary:disabled {
+  opacity: 1;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.desktop-body-container .memo-editor .memo-actions {
+  justify-content: flex-end;
+}
+
+
+
+/* 快捷操作按钮 */
+.desktop-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 120ms ease;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.desktop-icon-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.desktop-icon-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.desktop-icon-btn.is-active {
+  background: var(--primary);
+  color: #fff;
+}
+
+.desktop-icon-btn.is-pin.is-active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+/* 弹窗遮罩/内嵌视图 */
+.desktop-subview {
+  position: absolute;
+  inset: 0;
+  background: var(--desktop-subview-bg);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  animation: desktopSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes desktopSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.desktop-subview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--desktop-border);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.desktop-subview-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+/* ─── 历史记录与搜索抽屉 (Search & History Drawer) ─── */
+.desktop-history-drawer {
+  position: absolute;
+  inset: 0;
+  background: var(--desktop-subview-bg);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  animation: desktopDrawerIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes desktopDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.desktop-history-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--desktop-border);
+}
+
+.desktop-search-input-wrapper {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+}
+
+.desktop-search-input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  outline: none;
+}
+
+.desktop-tag-bar {
+  display: flex;
+  gap: 6px;
+  padding: 8px 16px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--desktop-border);
+  scrollbar-width: none;
+}
+.desktop-tag-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.desktop-tag-chip {
+  padding: 3px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 120ms ease;
+}
+
+.desktop-tag-chip:hover {
+  border-color: var(--primary);
+  color: var(--foreground);
+}
+
+.desktop-tag-chip.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.desktop-history-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-history-item {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.desktop-history-item:hover {
+  border-color: var(--primary);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+.desktop-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.desktop-history-text {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-history-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.desktop-history-tag {
+  font-size: 11px;
+  color: var(--primary);
+}
+
+.desktop-history-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.desktop-history-source {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.desktop-history-empty {
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}

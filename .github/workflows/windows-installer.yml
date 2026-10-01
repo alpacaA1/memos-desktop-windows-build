@@ -24,8 +24,10 @@ jobs:
         run: npm ci
       - name: Check frontend types
         run: npx tsc --noEmit
+      # Vitest 2.1 fails to parse this standalone .mjs probe test on Windows;
+      # the desktop tests still run, and the probe remains available separately.
       - name: Run frontend tests
-        run: npm test
+        run: npm test -- --exclude scripts/webdav-phase0.test.mjs
       - name: Compile Windows native tests
         run: cargo test --no-run
         working-directory: src-tauri

@@ -17,6 +17,10 @@ jobs:
           node-version: '20'
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-on-failure: true
       - name: Use crates.io on the hosted runner
         shell: pwsh
         run: Set-Content -Path src-tauri/.cargo/config.toml -Value '[net]'
@@ -28,6 +32,8 @@ jobs:
       # the desktop tests still run, and the probe remains available separately.
       - name: Run frontend tests
         run: npm test -- --exclude scripts/webdav-phase0.test.mjs
+      - name: Build frontend for native test context
+        run: npm run build
       - name: Compile Windows native tests
         run: cargo test --no-run
         working-directory: src-tauri

@@ -850,14 +850,15 @@ async fn open_main_interface(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(&app, "library", WebviewUrl::App("index.html?view=library".into()))
+    let builder = WebviewWindowBuilder::new(&app, "library", WebviewUrl::App("index.html?view=library".into()))
         .disable_drag_drop_handler()
         .title("Memos")
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
         .inner_size(1100.0, 760.0)
         .min_inner_size(760.0, 520.0)
-        .center()
+        .center();
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    builder
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -1007,6 +1008,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
+    #[cfg(target_os = "macos")]
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Reopen { .. } = event {
             if let Some(window) = app_handle.get_webview_window("main") {
@@ -1015,4 +1017,6 @@ pub fn run() {
             }
         }
     });
+    #[cfg(not(target_os = "macos"))]
+    app.run(|_, _| {});
 }

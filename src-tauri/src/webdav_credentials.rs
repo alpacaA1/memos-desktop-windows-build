@@ -1,5 +1,5 @@
 use crate::webdav_upload::{CurlDav, Dav};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,15 +19,40 @@ fn service(app: &AppHandle) -> String {
     format!("{}.webdav", app.config().identifier)
 }
 
+fn input_credentials(username: String, app_password: String) -> Result<Credentials, String> {
+    let username = username.trim();
+    if username.is_empty() || username.contains(':') || app_password.is_empty() {
+        return Err("请输入坚果云账号和应用密码".into());
+    }
+    Ok(Credentials { username: username.into(), app_password })
+}
+
+fn save_credentials(
+    credentials: Credentials,
+    save: impl FnOnce(&Credentials) -> Result<(), String>,
+) -> Result<CredentialStatus, String> {
+    save(&credentials)?;
+    Ok(CredentialStatus { configured: true, username: Some(credentials.username) })
+}
+
+fn verify_connection(client: &mut impl Dav) -> Result<(), String> {
+    let response = client.request("PROPFIND", "", Some(b"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>"), false)?;
+    match response.status {
+        207 => Ok(()),
+        401 => Err("账号或应用密码无效（HTTP 401）".into()),
+        429 => Err("坚果云请求过于频繁（HTTP 429），请稍后再验证".into()),
+        503 => Err("坚果云服务暂时不可用（HTTP 503），请稍后再验证".into()),
+        status => Err(format!("WebDAV 连接验证失败（HTTP {status}）")),
+    }
+}
+
 pub(crate) fn resolve(
     app: &AppHandle,
     username: Option<String>,
     app_password: Option<String>,
 ) -> Result<Credentials, String> {
     match (username, app_password) {
-        (Some(username), Some(app_password)) if !username.trim().is_empty() && !app_password.is_empty() => {
-            Ok(Credentials { username: username.trim().into(), app_password })
-        }
+        (Some(username), Some(app_password)) => input_credentials(username, app_password),
         (None, None) => platform::read(&service(app))?.ok_or("尚未开启自动同步，请先在设置中保存应用密码".into()),
         _ => Err("请输入坚果云账号和应用密码".into()),
     }
@@ -47,17 +72,66 @@ pub async fn get_webdav_credential_status(app: AppHandle) -> Result<CredentialSt
 #[tauri::command]
 pub async fn save_webdav_credentials(app: AppHandle, username: String, app_password: String) -> Result<CredentialStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let credentials = resolve(&app, Some(username), Some(app_password))?;
-        let root = crate::sync_queue::queue_root(&app)?;
-        let mut client = CurlDav::new(&credentials.username, &credentials.app_password, &root)?;
-        let response = client.request("PROPFIND", "", Some(b"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>"), false)?;
-        if response.status != 207 {
-            return Err(if response.status == 401 { "账号或应用密码无效，未保存凭据".into() }
-                else { format!("WebDAV 账号验证失败（HTTP {}），未保存凭据", response.status) });
-        }
-        platform::save(&service(&app), &credentials)?;
-        Ok(CredentialStatus { configured: true, username: Some(credentials.username) })
+        let credentials = input_credentials(username, app_password)?;
+        save_credentials(credentials, |value| platform::save(&service(&app), value))
     }).await.map_err(|error| format!("保存系统凭据失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn verify_webdav_credentials(app: AppHandle, username: Option<String>, app_password: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let credentials = resolve(&app, username, app_password)?;
+        let root = app.path().app_data_dir().map_err(|_| "无法读取应用数据目录".to_string())?
+            .join("webdav-connection-check");
+        crate::photo_store::mkdir(&root)?;
+        let mut client = CurlDav::new(&credentials.username, &credentials.app_password, &root)?;
+        verify_connection(&mut client)
+    }).await.map_err(|error| format!("WebDAV 连接验证任务异常: {error}"))?
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+    use crate::webdav_upload::Response;
+
+    struct Verification(Result<u16, &'static str>);
+    impl Dav for Verification {
+        fn request(&mut self, method: &str, path: &str, body: Option<&[u8]>, create_only: bool) -> Result<Response, String> {
+            assert_eq!(method, "PROPFIND");
+            assert_eq!(path, "");
+            assert!(body.is_some() && !create_only);
+            self.0.map(|status| Response { status, body: vec![] }).map_err(str::to_string)
+        }
+    }
+
+    #[test]
+    fn local_save_survives_network_authentication_and_service_failures() {
+        for response in [Err("offline"), Ok(401), Ok(503)] {
+            let credentials = input_credentials(" a@example.com ".into(), "secret".into()).unwrap();
+            let mut saved = None;
+            let status = save_credentials(credentials, |value| {
+                saved = Some((value.username.clone(), value.app_password.clone()));
+                Ok(())
+            }).unwrap();
+            assert!(status.configured);
+            assert_eq!(status.username.as_deref(), Some("a@example.com"));
+            assert!(verify_connection(&mut Verification(response)).is_err());
+            assert_eq!(saved, Some(("a@example.com".into(), "secret".into())));
+        }
+        assert!(verify_connection(&mut Verification(Ok(207))).is_ok());
+        assert!(verify_connection(&mut Verification(Ok(503))).unwrap_err().contains("服务暂时不可用"));
+    }
+
+    #[test]
+    fn invalid_input_and_failed_secure_storage_never_report_a_saved_credential() {
+        for username in ["", "  ", "invalid:account"] {
+            assert!(input_credentials(username.into(), "secret".into()).is_err());
+        }
+        assert!(input_credentials("a@example.com".into(), "".into()).is_err());
+        let credentials = input_credentials("a@example.com".into(), "secret".into()).unwrap();
+        let result = save_credentials(credentials, |_| Err("keychain unavailable".into()));
+        assert!(matches!(result, Err(error) if error == "keychain unavailable"));
+    }
 }
 
 #[tauri::command]
@@ -69,7 +143,7 @@ pub async fn clear_webdav_credentials(app: AppHandle) -> Result<CredentialStatus
 }
 
 #[cfg(target_os = "macos")]
-mod platform {
+pub(crate) mod platform {
     use super::Credentials;
     use std::ffi::{c_char, c_void, CString};
     use std::ptr;
@@ -141,7 +215,7 @@ mod platform {
         Ok(Some((bytes, item)))
     }
 
-    pub(super) fn read(service: &str) -> Result<Option<Credentials>, String> {
+    pub(crate) fn read(service: &str) -> Result<Option<Credentials>, String> {
         let Some((bytes, item)) = find(service)? else { return Ok(None); };
         unsafe { CFRelease(item); }
         let credential: Credentials = serde_json::from_slice(&bytes).map_err(|_| "系统凭据格式无效".to_string())?;
@@ -151,7 +225,7 @@ mod platform {
         Ok(Some(credential))
     }
 
-    pub(super) fn save(service: &str, credentials: &Credentials) -> Result<(), String> {
+    pub(crate) fn save(service: &str, credentials: &Credentials) -> Result<(), String> {
         let bytes = serde_json::to_vec(credentials).map_err(|error| error.to_string())?;
         let code = match find(service)? {
             Some((_, item)) => {
@@ -168,7 +242,7 @@ mod platform {
         status(code)
     }
 
-    pub(super) fn delete(service: &str) -> Result<(), String> {
+    pub(crate) fn delete(service: &str) -> Result<(), String> {
         let Some((_, item)) = find(service)? else { return Ok(()); };
         let code = unsafe { SecKeychainItemDelete(item) };
         unsafe { CFRelease(item); }
@@ -178,7 +252,7 @@ mod platform {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::{platform, Credentials};
+    use super::{input_credentials, platform, save_credentials, Credentials};
 
     #[test]
     #[ignore = "creates and removes a temporary macOS Keychain item"]
@@ -187,7 +261,9 @@ mod tests {
         struct Cleanup(String);
         impl Drop for Cleanup { fn drop(&mut self) { let _ = platform::delete(&self.0); } }
         let _cleanup = Cleanup(service.clone());
-        platform::save(&service, &Credentials { username: "a@example.com".into(), app_password: "temporary-one".into() }).unwrap();
+        let saved = save_credentials(input_credentials(" a@example.com ".into(), "temporary-one".into()).unwrap(), |credentials| platform::save(&service, credentials)).unwrap();
+        assert!(saved.configured);
+        assert_eq!(saved.username.as_deref(), Some("a@example.com"));
         assert_eq!(platform::read(&service).unwrap().unwrap().app_password, "temporary-one");
         platform::save(&service, &Credentials { username: "b@example.com".into(), app_password: "temporary-two".into() }).unwrap();
         assert_eq!(platform::read(&service).unwrap().unwrap().username, "b@example.com");
@@ -197,7 +273,7 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-mod platform {
+pub(crate) mod platform {
     use super::Credentials;
     use std::ffi::c_void;
     use std::ptr;
@@ -247,7 +323,7 @@ mod platform {
         format!("Windows 凭据管理器{action}失败：{}", std::io::Error::last_os_error())
     }
 
-    pub(super) fn read(service: &str) -> Result<Option<Credentials>, String> {
+    pub(crate) fn read(service: &str) -> Result<Option<Credentials>, String> {
         let target = target_name(service);
         let mut item = ptr::null_mut();
         if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut item) } == 0 {
@@ -269,7 +345,7 @@ mod platform {
         Ok(Some(credentials))
     }
 
-    pub(super) fn save(service: &str, credentials: &Credentials) -> Result<(), String> {
+    pub(crate) fn save(service: &str, credentials: &Credentials) -> Result<(), String> {
         let mut target = target_name(service);
         let mut bytes = serde_json::to_vec(credentials).map_err(|error| error.to_string())?;
         if bytes.len() > MAX_BLOB_BYTES { return Err("应用密码过长，超出 Windows 凭据管理器容量".into()); }
@@ -291,7 +367,7 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn delete(service: &str) -> Result<(), String> {
+    pub(crate) fn delete(service: &str) -> Result<(), String> {
         let target = target_name(service);
         if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
             let error = std::io::Error::last_os_error();
@@ -324,10 +400,31 @@ mod windows_tests {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod platform {
+#[cfg(target_os = "android")]
+pub(crate) mod platform {
     use super::Credentials;
-    pub(super) fn read(_: &str) -> Result<Option<Credentials>, String> { Ok(None) }
-    pub(super) fn save(_: &str, _: &Credentials) -> Result<(), String> { Err("此设备尚不支持系统安全保存同步密码，请使用手动同步".into()) }
-    pub(super) fn delete(_: &str) -> Result<(), String> { Ok(()) }
+    fn slot(service: &str) -> &'static str {
+        if service.ends_with(".cloudflare") { "cloudflare" } else { "webdav" }
+    }
+    pub(crate) fn read(service: &str) -> Result<Option<Credentials>, String> {
+        crate::android::call("readCredentials", serde_json::json!({ "slot": slot(service) }))
+    }
+    pub(crate) fn save(service: &str, credentials: &Credentials) -> Result<(), String> {
+        crate::android::call("saveCredentials", serde_json::json!({
+            "slot": slot(service),
+            "username": credentials.username,
+            "appPassword": credentials.app_password,
+        }))
+    }
+    pub(crate) fn delete(service: &str) -> Result<(), String> {
+        crate::android::call("clearCredentials", serde_json::json!({ "slot": slot(service) }))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
+pub(crate) mod platform {
+    use super::Credentials;
+    pub(crate) fn read(_: &str) -> Result<Option<Credentials>, String> { Ok(None) }
+    pub(crate) fn save(_: &str, _: &Credentials) -> Result<(), String> { Err("此设备尚不支持系统安全保存同步密码，请使用手动同步".into()) }
+    pub(crate) fn delete(_: &str) -> Result<(), String> { Ok(()) }
 }

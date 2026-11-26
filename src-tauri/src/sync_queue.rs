@@ -1,8 +1,106 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 use tauri::{AppHandle, Manager, State};
+
+#[derive(Clone, PartialEq, Eq)]
+struct EventsFingerprint {
+    init: Option<(u64, SystemTime)>,
+    batches_dir: Option<SystemTime>,
+    batch_subdirs: Vec<(String, SystemTime)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct AckFingerprint {
+    events: EventsFingerprint,
+    device: Option<(u64, SystemTime)>,
+    ack_dir: Option<SystemTime>,
+}
+
+#[derive(Default)]
+struct SyncJournalCache {
+    events: HashMap<PathBuf, (EventsFingerprint, Vec<serde_json::Value>)>,
+    pending: HashMap<(PathBuf, String, bool), (AckFingerprint, Vec<serde_json::Value>)>,
+}
+
+static JOURNAL_CACHE: OnceLock<Mutex<SyncJournalCache>> = OnceLock::new();
+
+fn journal_cache() -> &'static Mutex<SyncJournalCache> {
+    JOURNAL_CACHE.get_or_init(|| Mutex::new(SyncJournalCache::default()))
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+fn dir_stamp(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+fn compute_events_fingerprint(root: &Path) -> Option<EventsFingerprint> {
+    if cfg!(test) || root.join("events").exists() {
+        return None;
+    }
+    let init = if initialization_path(root).exists() {
+        Some(file_stamp(&initialization_path(root))?)
+    } else {
+        None
+    };
+    let batches = root.join("batches");
+    let (batches_dir, batch_subdirs) = if batches.exists() {
+        let dir_mtime = dir_stamp(&batches)?;
+        let mut subdirs = Vec::new();
+        for entry in fs::read_dir(&batches).ok()? {
+            let entry = entry.ok()?;
+            if entry.file_type().ok()?.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let mtime = entry.metadata().ok()?.modified().ok()?;
+                subdirs.push((name, mtime));
+            }
+        }
+        subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+        (Some(dir_mtime), subdirs)
+    } else {
+        (None, Vec::new())
+    };
+    Some(EventsFingerprint {
+        init,
+        batches_dir,
+        batch_subdirs,
+    })
+}
+
+fn compute_ack_fingerprint(root: &Path, ack_dir: &str) -> Option<AckFingerprint> {
+    let events = compute_events_fingerprint(root)?;
+    let device_path = root.join("device.json");
+    let device = if device_path.exists() {
+        Some(file_stamp(&device_path)?)
+    } else {
+        None
+    };
+    let ack_path = root.join(ack_dir);
+    let ack_dir = if ack_path.exists() {
+        Some(dir_stamp(&ack_path)?)
+    } else {
+        None
+    };
+    Some(AckFingerprint {
+        events,
+        device,
+        ack_dir,
+    })
+}
+
+fn invalidate_ack_cache(root: &Path, ack_dir: &str) {
+    if let Ok(mut cache) = journal_cache().lock() {
+        cache.pending.remove(&(root.to_path_buf(), ack_dir.to_string(), true));
+        cache.pending.remove(&(root.to_path_buf(), ack_dir.to_string(), false));
+    }
+}
 
 #[derive(Default)]
 pub struct SyncQueueState(pub(crate) Mutex<()>);
@@ -105,6 +203,16 @@ fn read_batch(path: &Path) -> Result<EventBatch, String> {
 }
 
 fn all_events_at(root: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let fingerprint = compute_events_fingerprint(root);
+    if let Some(fp) = &fingerprint {
+        if let Ok(cache) = journal_cache().lock() {
+            if let Some((cached_fp, cached_events)) = cache.events.get(root) {
+                if cached_fp == fp {
+                    return Ok(cached_events.clone());
+                }
+            }
+        }
+    }
     let mut events = Vec::new();
     let initialization = initialization_path(root);
     if initialization.exists() {
@@ -168,6 +276,11 @@ fn all_events_at(root: &Path) -> Result<Vec<serde_json::Value>, String> {
     {
         return Err("本地同步日志序号缺失或重复".into());
     }
+    if let Some(fp) = fingerprint {
+        if let Ok(mut cache) = journal_cache().lock() {
+            cache.events.insert(root.to_path_buf(), (fp, events.clone()));
+        }
+    }
     Ok(events)
 }
 
@@ -220,7 +333,7 @@ fn valid_date(value: &str) -> bool {
     day >= 1 && day <= maximum
 }
 
-fn valid_timestamp(value: &str) -> bool {
+pub(crate) fn valid_timestamp(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() < 20
         || !value.is_ascii()
@@ -293,6 +406,17 @@ fn valid_record(kind: &str, value: &serde_json::Value) -> bool {
                 && string_array("tags", |_| true)
                 && timestamp("savedAt")
                 && (value.get("updatedAt").is_none() || timestamp("updatedAt"))
+                && (value.get("pinned").is_none() || value["pinned"].is_boolean())
+                && (value.get("folder").is_none()
+                    || string("folder").is_some_and(|folder| {
+                        !folder.is_empty()
+                            && !folder.contains(['\\', '\0'])
+                            && folder.split('/').all(|segment| {
+                                let trimmed = segment.trim();
+                                !trimmed.is_empty() && trimmed != "." && trimmed != ".."
+                            })
+                    }))
+                && (value.get("photoIds").is_none() || string_array("photoIds", safe_id))
         }
         "todo" => {
             string("text").is_some()
@@ -397,9 +521,9 @@ pub(crate) fn write_atomic_new(path: &Path, data: &[u8]) -> Result<(), String> {
         .as_nanos();
     let temporary = path.with_extension(format!("tmp-{}-{nonce}", std::process::id()));
     write_synced(&temporary, data)?;
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(target_os = "android")))]
     crate::fault_drill::pause_before_batch_publish(path, &temporary)?;
-    if let Err(error) = fs::hard_link(&temporary, path) {
+    if let Err(error) = crate::photo_store::link_or_publish_new(&temporary, path) {
         let _ = fs::remove_file(temporary);
         return Err(error.to_string());
     }
@@ -537,8 +661,28 @@ fn append_at(
 }
 
 fn read_changes_at(root: &Path, pending_only: bool) -> Result<Vec<serde_json::Value>, String> {
+    read_changes_at_dir(root, "uploaded", pending_only)
+}
+
+fn read_changes_at_dir(
+    root: &Path,
+    ack_dir: &str,
+    pending_only: bool,
+) -> Result<Vec<serde_json::Value>, String> {
     if !root.exists() {
         return Ok(Vec::new());
+    }
+    let ack_fp = compute_ack_fingerprint(root, ack_dir);
+    if let Some(fp) = &ack_fp {
+        if let Ok(cache) = journal_cache().lock() {
+            if let Some((cached_fp, cached_changes)) =
+                cache.pending.get(&(root.to_path_buf(), ack_dir.to_string(), pending_only))
+            {
+                if cached_fp == fp {
+                    return Ok(cached_changes.clone());
+                }
+            }
+        }
     }
     if !root.join("device.json").exists() {
         if !initialization_path(root).exists() && all_events_at(root)?.is_empty() {
@@ -564,7 +708,7 @@ fn read_changes_at(root: &Path, pending_only: bool) -> Result<Vec<serde_json::Va
         let draft: SyncDraft = serde_json::from_value(event.clone())
             .map_err(|error| format!("本地同步日志格式无效: {error}"))?;
         validate_draft(&draft)?;
-        let marker = root.join("uploaded").join(format!("{sequence:020}.ok"));
+        let marker = root.join(ack_dir).join(format!("{sequence:020}.ok"));
         let uploaded = if marker.exists() {
             if fs::read(marker).map_err(|error| error.to_string())? != b"uploaded" {
                 return Err("上传确认记录损坏".into());
@@ -575,6 +719,14 @@ fn read_changes_at(root: &Path, pending_only: bool) -> Result<Vec<serde_json::Va
         };
         if !pending_only || !uploaded {
             pending.push(event);
+        }
+    }
+    if let Some(fp) = ack_fp {
+        if let Ok(mut cache) = journal_cache().lock() {
+            cache.pending.insert(
+                (root.to_path_buf(), ack_dir.to_string(), pending_only),
+                (fp, pending.clone()),
+            );
         }
     }
     Ok(pending)
@@ -599,10 +751,22 @@ pub(crate) fn local_device_id_at(root: &Path) -> Result<Option<String>, String> 
 }
 
 pub(crate) fn pending_at(root: &Path) -> Result<Vec<serde_json::Value>, String> {
-    read_changes_at(root, true)
+    read_changes_at_dir(root, "uploaded", true)
+}
+
+pub(crate) fn pending_cf_at(root: &Path) -> Result<Vec<serde_json::Value>, String> {
+    read_changes_at_dir(root, "uploaded-cf", true)
 }
 
 pub(crate) fn mark_uploaded_at(root: &Path, change_id: &str) -> Result<(), String> {
+    mark_uploaded_at_dir(root, "uploaded", change_id)
+}
+
+pub(crate) fn mark_uploaded_cf_at(root: &Path, change_id: &str) -> Result<(), String> {
+    mark_uploaded_at_dir(root, "uploaded-cf", change_id)
+}
+
+fn mark_uploaded_at_dir(root: &Path, ack_dir: &str, change_id: &str) -> Result<(), String> {
     let identity: DeviceIdentity = serde_json::from_slice(
         &fs::read(root.join("device.json")).map_err(|error| error.to_string())?,
     )
@@ -621,7 +785,7 @@ pub(crate) fn mark_uploaded_at(root: &Path, change_id: &str) -> Result<(), Strin
     if event.get("changeId").and_then(serde_json::Value::as_str) != Some(change_id) {
         return Err("变更 ID 不匹配".into());
     }
-    let uploaded = root.join("uploaded");
+    let uploaded = root.join(ack_dir);
     fs::create_dir_all(&uploaded).map_err(|error| error.to_string())?;
     let marker = uploaded.join(format!("{sequence:020}.ok"));
     if marker.exists() {
@@ -630,7 +794,9 @@ pub(crate) fn mark_uploaded_at(root: &Path, change_id: &str) -> Result<(), Strin
         }
         return Ok(());
     }
-    write_atomic_new(&marker, b"uploaded")
+    write_atomic_new(&marker, b"uploaded")?;
+    invalidate_ack_cache(root, ack_dir);
+    Ok(())
 }
 
 pub(crate) fn view_at(root: &Path) -> Result<StoreView, String> {
@@ -668,7 +834,35 @@ fn with_current_memo_at<T>(
         return Ok(None);
     };
     let value = &event["value"];
+    let record_pinned = record
+        .get("pinned")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let value_pinned = value
+        .get("pinned")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let record_folder = record
+        .get("folder")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty());
+    let value_folder = value
+        .get("folder")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty());
+    let empty_photos = Vec::new();
+    let record_photos = record
+        .get("photoIds")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or(&empty_photos);
+    let value_photos = value
+        .get("photoIds")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or(&empty_photos);
     if value["path"].as_str() != Some(filename)
+        || record_pinned != value_pinned
+        || record_folder != value_folder
+        || record_photos != value_photos
         || ["body", "tags", "sourceTitle", "sourceUrl", "savedAt"]
             .iter()
             .any(|key| record.get(key) != value.get(key))
@@ -978,7 +1172,7 @@ fn commit_at(
     commit_at_checked(root, state, expected_sequence, proposed, drafts, |_| Ok(()))
 }
 
-fn commit_at_checked(
+pub(crate) fn commit_at_checked(
     root: &Path,
     state: &SyncQueueState,
     expected_sequence: u64,
@@ -1200,8 +1394,15 @@ fn ensure_photo_drafts(app: &AppHandle, drafts: &[SyncDraft]) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn list_pending_sync_changes(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
-    pending_at(&queue_root(&app)?)
+pub async fn list_pending_sync_changes(
+    app: AppHandle,
+    provider: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let root = queue_root(&app)?;
+    match provider.as_deref() {
+        Some("cloudflare") => pending_cf_at(&root),
+        _ => pending_at(&root),
+    }
 }
 
 #[tauri::command]
@@ -1370,6 +1571,25 @@ mod tests {
         assert_eq!(cleaned, None::<()>);
         assert_eq!(fs::read_to_string(&file).unwrap(), "重新保存");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn memo_merge_requires_every_current_head_including_remote_changes() {
+        let mut changes = make_events("device-a", 1, vec![draft("memo.md")]).unwrap();
+        let mut left = draft("memo.md");
+        left.parents = vec!["device-a-1".into()];
+        changes.extend(make_events("device-a", 2, vec![left.clone()]).unwrap());
+        changes.extend(make_events("device-b", 1, vec![left]).unwrap());
+        let mut merge = draft("memo.md");
+        merge.parents = vec!["device-a-2".into()];
+        assert!(validate_current_parents(&changes, &[merge.clone()]).is_err());
+        merge.parents.push("device-b-1".into());
+        validate_current_parents(&changes, &[merge.clone()]).unwrap();
+        // Remote imports need not change the local sequence; parent validation must still reject stale merges.
+        let mut remote = draft("memo.md");
+        remote.parents = vec!["device-b-1".into()];
+        changes.extend(make_events("device-b", 2, vec![remote]).unwrap());
+        assert!(validate_current_parents(&changes, &[merge]).is_err());
     }
 
     #[test]
@@ -1628,5 +1848,29 @@ mod tests {
         assert!(write_atomic_new(&event, b"second").is_err());
         assert_eq!(fs::read(event).unwrap(), b"first");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn validates_nested_memo_folder_paths() {
+        let memo_with_folder = |folder: &str| {
+            serde_json::json!({
+                "id": "memo-1",
+                "path": "memo-1.md",
+                "body": "正文",
+                "tags": [],
+                "folder": folder,
+                "savedAt": "2026-09-30T00:00:00Z"
+            })
+        };
+        assert!(valid_record("memo", &memo_with_folder("Examples")));
+        assert!(valid_record("memo", &memo_with_folder("Examples/11")));
+        assert!(valid_record("memo", &memo_with_folder("工作/项目/2026")));
+        assert!(!valid_record("memo", &memo_with_folder("")));
+        assert!(!valid_record("memo", &memo_with_folder("/Examples")));
+        assert!(!valid_record("memo", &memo_with_folder("Examples/")));
+        assert!(!valid_record("memo", &memo_with_folder("Examples//11")));
+        assert!(!valid_record("memo", &memo_with_folder("Examples/../11")));
+        assert!(!valid_record("memo", &memo_with_folder("Examples/./11")));
+        assert!(!valid_record("memo", &memo_with_folder("Examples\\11")));
     }
 }

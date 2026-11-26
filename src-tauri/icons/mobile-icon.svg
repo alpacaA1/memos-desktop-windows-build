@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Sunlit bright coastal afternoon sky with a whisper of warm horizon glow -->
+    <linearGradient id="skyV5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6BBDF7"/>
+      <stop offset="28%" stop-color="#A8DCFC"/>
+      <stop offset="56%" stop-color="#DFF3FF"/>
+      <stop offset="76%" stop-color="#F7FAFC"/>
+      <stop offset="100%" stop-color="#FFFDF8"/>
+    </linearGradient>
+
+    <!-- Warm sunlit horizon mist (subtle poetic nod to coastal sunlight) -->
+    <radialGradient id="sunMistV5" cx="72%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#FFFBF2" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#EAF7FF" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#A8DCFC" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Wave 1: Distant sunlit aqua-cerulean swell -->
+    <linearGradient id="wave1V5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#45CAFF"/>
+      <stop offset="45%" stop-color="#22A8F5"/>
+      <stop offset="100%" stop-color="#1486DA"/>
+    </linearGradient>
+
+    <!-- Wave 2: Luminous vibrant azure-turquoise mid-wave -->
+    <linearGradient id="wave2V5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#229EF3"/>
+      <stop offset="42%" stop-color="#147DD4"/>
+      <stop offset="100%" stop-color="#0C5CB0"/>
+    </linearGradient>
+
+    <!-- Wave 3: Deep luminous cobalt-sapphire foreground surge -->
+    <linearGradient id="wave3V5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#146EC6"/>
+      <stop offset="42%" stop-color="#0D55A6"/>
+      <stop offset="82%" stop-color="#084086"/>
+      <stop offset="100%" stop-color="#063470"/>
+    </linearGradient>
+
+    <!-- Tapered sunlit seafoam ribbons -->
+    <linearGradient id="foam1V5" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#DCF6FF" stop-opacity="0.28"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="62%" stop-color="#DDF6FF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#9BE2FF" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <linearGradient id="foam2V5" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#9EE4FF" stop-opacity="0.22"/>
+      <stop offset="58%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="82%" stop-color="#DFF7FF" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#90DBFF" stop-opacity="0.3"/>
+    </linearGradient>
+
+    <linearGradient id="foam3V5" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B8EBFF" stop-opacity="0.52"/>
+      <stop offset="32%" stop-color="#F2FBFF" stop-opacity="0.94"/>
+      <stop offset="72%" stop-color="#A8E2FF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#6AC4F5" stop-opacity="0.25"/>
+    </linearGradient>
+
+    <!-- Soft atmospheric blur & depth shadow filters -->
+    <filter id="softV5" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="3.6"/>
+    </filter>
+    <filter id="foamBlurV5" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="1.8"/>
+    </filter>
+    <filter id="depthShadowV5" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+
+    <!-- Fine bright-preserving analog film grain -->
+    <filter id="grainV5" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.76" numOctaves="3" seed="29" stitchTiles="stitch" result="noise"/>
+      <feColorMatrix type="saturate" values="0" in="noise" result="gray"/>
+      <feComponentTransfer in="gray" result="tuned">
+        <feFuncR type="linear" slope="0.34" intercept="0.35"/>
+        <feFuncG type="linear" slope="0.34" intercept="0.35"/>
+        <feFuncB type="linear" slope="0.34" intercept="0.35"/>
+      </feComponentTransfer>
+      <feBlend mode="soft-light" in="SourceGraphic" in2="tuned" result="blended"/>
+      <feComposite in="blended" in2="SourceGraphic" operator="arithmetic" k1="0" k2="0.52" k3="0.48" k4="0"/>
+    </filter>
+
+    <clipPath id="clipV5">
+      <rect x="0" y="0" width="1024" height="1024"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#clipV5)" filter="url(#grainV5)">
+    <!-- 1. Luminous coastal sky + warm horizon sunlight mist -->
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#skyV5)"/>
+    <rect x="0" y="0" width="1024" height="620" fill="url(#sunMistV5)"/>
+
+    <!-- 2. Wave 1: Wind-swept asymmetric left crest -->
+    <path d="M -40 424
+             C 96 318, 224 268, 344 306
+             C 476 348, 598 446, 774 434
+             C 896 426, 982 378, 1064 334
+             L 1064 1064 L -40 1064 Z"
+          fill="url(#wave1V5)"/>
+    <!-- Variable-width sunlit crest ribbon 1 -->
+    <path d="M -40 424
+             C 96 318, 224 268, 344 306
+             C 476 348, 598 446, 774 434
+             C 896 426, 982 378, 1064 334
+             C 982 388, 896 442, 770 448
+             C 590 460, 466 364, 336 326
+             C 220 290, 102 338, -40 442 Z"
+          fill="url(#foam1V5)" filter="url(#foamBlurV5)" opacity="0.94"/>
+
+    <!-- Soft translucent trough shadow behind Wave 2 -->
+    <path d="M -40 546 C 175 628, 390 598, 566 472 C 700 376, 845 368, 1064 468 L 1064 1064 L -40 1064 Z"
+          fill="#0B5CA8" filter="url(#depthShadowV5)" opacity="0.24"/>
+
+    <!-- 3. Wave 2: Sculpted sweeping right-leaning surge -->
+    <path d="M -40 532
+             C 182 612, 392 582, 574 448
+             C 706 350, 848 344, 1064 446
+             L 1064 1064 L -40 1064 Z"
+          fill="url(#wave2V5)"/>
+    <!-- Variable-width crisp foam ribbon 2 (blooms cleanly on the upper right swell) -->
+    <path d="M -40 532
+             C 182 612, 392 582, 574 448
+             C 706 350, 848 344, 1064 446
+             C 848 370, 716 376, 592 472
+             C 402 614, 184 634, -40 550 Z"
+          fill="url(#foam2V5)" filter="url(#foamBlurV5)" opacity="0.96"/>
+
+    <!-- Soft depth shadow cast under Wave 3 -->
+    <path d="M -40 618 C 195 568, 425 654, 676 742 C 836 798, 964 786, 1064 742 L 1064 1064 L -40 1064 Z"
+          fill="#04295C" filter="url(#depthShadowV5)" opacity="0.28"/>
+
+    <!-- 4. Wave 3: Bold editorial diagonal foreground ocean surge -->
+    <path d="M -40 606
+             C 192 558, 420 644, 674 734
+             C 834 790, 962 778, 1064 732
+             L 1064 1064 L -40 1064 Z"
+          fill="url(#wave3V5)"/>
+    <!-- Variable-width luminous seafoam highlight along foreground surge -->
+    <path d="M -40 606
+             C 192 558, 420 644, 674 734
+             C 834 790, 962 778, 1064 732
+             C 962 790, 832 806, 666 748
+             C 412 660, 192 578, -40 622 Z"
+          fill="url(#foam3V5)" filter="url(#foamBlurV5)" opacity="0.9"/>
+  </g>
+</svg>

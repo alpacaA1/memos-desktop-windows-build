@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { parseSyncChange, type SyncChange, type SyncRecord, type SyncRecordKind } from './sync-journal'
+import { getSyncProvider, type SyncProvider } from './sync-provider'
 
 export type LocalSyncDraft = {
   [K in SyncRecordKind]: {
@@ -22,14 +23,14 @@ export async function enqueueLocalSyncChange(draft: LocalSyncDraft): Promise<Syn
   return parseSyncChange(result)
 }
 
-async function readChanges(command: string): Promise<SyncChange[]> {
-  const result = await invoke<unknown>(command)
+async function readChanges(command: string, args?: Record<string, unknown>): Promise<SyncChange[]> {
+  const result = args ? await invoke<unknown>(command, args) : await invoke<unknown>(command)
   if (!Array.isArray(result)) throw new Error('本地同步日志列表无效')
   return result.map(parseSyncChange)
 }
 
-export function listPendingSyncChanges(): Promise<SyncChange[]> {
-  return readChanges('list_pending_sync_changes')
+export function listPendingSyncChanges(provider: SyncProvider = getSyncProvider()): Promise<SyncChange[]> {
+  return readChanges('list_pending_sync_changes', { provider })
 }
 
 export function listLocalSyncChanges(): Promise<SyncChange[]> {

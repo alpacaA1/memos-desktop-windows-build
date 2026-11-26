@@ -7,6 +7,7 @@ let legacy: Map<string, Blob>
 let native: Map<string, { id: string; size: number; mimeType: string; checksum: string; bytes: number[] }>
 let uploads: Map<string, { id: string; size: number; mimeType: string; bytes: number[] }>
 let migrated: boolean
+let previews: Map<string, { key: string; blob: Blob; checksum: string }>
 const digest = (bytes: number[]) => { const checksum = createPhotoChecksum(); checksum.update(new Uint8Array(bytes)); return checksum.digest() }
 const OriginalBlob = Blob
 // jsdom's Blob lacks arrayBuffer/text. Use its actual bytes through FileReader.
@@ -36,6 +37,7 @@ beforeEach(() => {
   Reflect.deleteProperty(globalThis, 'chrome')
   Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
   legacy = new Map()
+  previews = new Map()
   native = new Map()
   uploads = new Map()
   migrated = true
@@ -66,11 +68,12 @@ beforeEach(() => {
     else if (command === 'migrate_local_photos_from_backup') migrated = true
     else throw new Error(`Unexpected command: ${command}`)
   })
-  vi.stubGlobal('indexedDB', { open: () => {
+  vi.stubGlobal('indexedDB', { open: (databaseName: string) => {
+    const isPreview = databaseName === 'memos-plan-photo-previews'
     const request: any = { result: { transaction: () => {
       const transaction: any = { objectStore: () => ({
         get: (id: string) => {
-          const get: any = { result: legacy.has(id) ? { id, blob: legacy.get(id) } : undefined }
+          const get: any = { result: isPreview ? previews.get(id) : legacy.has(id) ? { id, blob: legacy.get(id) } : undefined }
           queueMicrotask(() => { get.onsuccess(); transaction.oncomplete() })
           return get
         },
@@ -88,7 +91,7 @@ beforeEach(() => {
           return cursorRequest
         },
         delete: (id: string) => { mocks.remove(id); legacy.delete(id); queueMicrotask(() => transaction.oncomplete()) },
-        put: ({ id, blob }: { id: string; blob: Blob }) => { legacy.set(id, blob); queueMicrotask(() => transaction.oncomplete()) },
+        put: (value: any) => { if (isPreview) previews.set(value.key, value); else legacy.set(value.id, value.blob); queueMicrotask(() => transaction.oncomplete()) },
       }) }
       return transaction
     }, close: vi.fn() } }
@@ -97,6 +100,7 @@ beforeEach(() => {
   } })
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
 })
@@ -104,6 +108,73 @@ afterEach(() => {
 function addNative(id: string, bytes: number[], mimeType = 'image/png') {
   native.set(id, { id, bytes, size: bytes.length, mimeType, checksum: digest(bytes) })
 }
+
+describe('local display previews', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() })
+    vi.stubGlobal('Image', class {
+      naturalWidth = 2400
+      naturalHeight = 1200
+      onload: (() => void) | null = null
+      set src(_value: string) { queueMicrotask(() => this.onload?.()) }
+    })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ fillRect: vi.fn(), drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
+      expect(this.width).toBe(960)
+      expect(this.height).toBe(480)
+      callback(new Blob(['thumbnail'], { type: 'image/jpeg' }))
+    })
+    addNative('preview-photo', Array(1024).fill(7))
+  })
+
+  it('deduplicates loading and reuses a persistent thumbnail after restarting the UI', async () => {
+    const { getPlanPhotoForDisplay } = await import('./plan-photos')
+    const [one, two] = await Promise.all([getPlanPhotoForDisplay('preview-photo', true), getPlanPhotoForDisplay('preview-photo', true)])
+    expect(one).toBe(two)
+    expect(one?.type).toBe('image/jpeg')
+    expect(one?.size).toBeLessThan(1024)
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'read_local_photo_chunk')).toHaveLength(1)
+    expect(await getPlanPhotoForDisplay('preview-photo', true)).toBe(one)
+    expect((await getPlanPhotoForDisplay('preview-photo'))?.size).toBe(1024)
+    expect(previews.size).toBe(1)
+    vi.resetModules()
+    mocks.invoke.mockClear()
+    const restarted = await import('./plan-photos')
+    expect(await (await restarted.getPlanPhotoForDisplay('preview-photo', true))!.text()).toBe('thumbnail')
+    expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === 'read_local_photo_chunk')).toBe(false)
+    // Backup and sync callers must still validate the original, independently of UI caches.
+    native.get('preview-photo')!.bytes[0] = 9
+    await expect(getPlanPhoto('preview-photo')).rejects.toThrow('内容校验失败')
+  })
+
+  it('keys previews by source checksum and rebuilds a damaged derived cache', async () => {
+    let loader = (await import('./plan-photos')).getPlanPhotoForDisplay
+    await loader('preview-photo', true)
+    addNative('preview-photo', Array(1024).fill(8))
+    await loader('preview-photo', true)
+    expect(previews.size).toBe(2)
+    for (const value of previews.values()) value.blob = new Blob(['damaged'], { type: 'image/jpeg' })
+    vi.resetModules()
+    loader = (await import('./plan-photos')).getPlanPhotoForDisplay
+    mocks.invoke.mockClear()
+    expect(await (await loader('preview-photo', true))!.text()).toBe('thumbnail')
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'read_local_photo_chunk')).toHaveLength(1)
+  })
+
+  it('does not cache a read failure and can retry without deleting originals', async () => {
+    const { getPlanPhotoForDisplay } = await import('./plan-photos')
+    const implementation = mocks.invoke.getMockImplementation()!
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === 'read_local_photo_chunk') throw new Error('暂时不可读')
+      return implementation(command, args)
+    })
+    await expect(getPlanPhotoForDisplay('preview-photo', true)).rejects.toThrow('暂时不可读')
+    mocks.invoke.mockImplementation(implementation)
+    expect((await getPlanPhotoForDisplay('preview-photo', true))?.type).toBe('image/jpeg')
+    expect(native.get('preview-photo')!.bytes).toEqual(Array(1024).fill(7))
+  })
+})
 
 describe('native immutable photo storage', () => {
   it('matches known FNV-1a 64 vectors and incremental chunks', () => {

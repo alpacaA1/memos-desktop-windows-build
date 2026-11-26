@@ -34,8 +34,8 @@ jobs:
         run: npm test -- --exclude scripts/webdav-phase0.test.mjs
       - name: Build frontend for native test context
         run: npm run build
-      - name: Compile Windows native tests
-        run: cargo test --no-run
+      - name: Run Windows native tests
+        run: cargo test --locked
         working-directory: src-tauri
       - name: Build NSIS installer
         run: npm run desktop:build

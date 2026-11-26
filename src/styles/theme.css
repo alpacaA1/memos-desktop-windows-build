@@ -3,32 +3,32 @@
  * 暖中性色、紧凑密度、亮色/暗色双主题
  */
 
-/* ─── 亮色模式 ─── */
+/* ─── 亮色模式（妙言官方 theme-light.css 暖纸白 + 墨绿点缀） ─── */
 :root {
-  --background: oklch(0.978 0.008 90);
-  --foreground: oklch(0.245 0.014 85);
-  --card: oklch(0.995 0.004 90);
-  --card-foreground: oklch(0.225 0.012 85);
-  --primary: oklch(0.255 0.012 85);
-  --primary-foreground: oklch(0.975 0.007 90);
-  --secondary: oklch(0.94 0.01 90);
-  --secondary-foreground: oklch(0.42 0.012 85);
-  --muted: oklch(0.948 0.009 90);
-  --muted-foreground: oklch(0.55 0.01 85);
-  --accent: oklch(0.925 0.011 90);
-  --accent-foreground: oklch(0.285 0.012 85);
+  --background: #F5F4ED;
+  --foreground: #1d1d1b;
+  --card: #FDFCF9;
+  --card-foreground: #1d1d1b;
+  --primary: #1C5D33;
+  --primary-foreground: #FDFCF9;
+  --secondary: #F5F4ED;
+  --secondary-foreground: #6B6A64;
+  --muted: #F5F4ED;
+  --muted-foreground: #8C8A82;
+  --accent: #EFECE3;
+  --accent-foreground: #262626;
   --destructive: oklch(0.55 0.2 27);
-  --destructive-foreground: oklch(0.98 0.006 90);
-  --border: oklch(0.88 0.008 90);
-  --input: oklch(0.84 0.009 90);
-  --ring: oklch(0.55 0.15 255);
-  --interactive: oklch(0.52 0.15 255);
-  --interactive-soft: oklch(0.52 0.15 255 / 0.1);
-  --success: oklch(0.53 0.14 155);
-  --success-soft: oklch(0.53 0.14 155 / 0.1);
+  --destructive-foreground: #FDFCF9;
+  --border: #E8E6DC;
+  --input: #DDD9CD;
+  --ring: #1C5D33;
+  --interactive: #1C5D33;
+  --interactive-soft: #EFECE3;
+  --success: #1C5D33;
+  --success-soft: rgba(28, 93, 51, 0.12);
   --danger-soft: oklch(0.55 0.2 27 / 0.09);
-  --surface-sidebar: oklch(0.952 0.01 90);
-  --surface-hover: oklch(0.92 0.012 90);
+  --surface-sidebar: #FDFCF9;
+  --surface-hover: #F5F4ED;
 
   --radius: 8px;
   --radius-sm: 6px;
@@ -37,7 +37,7 @@
   --shadow-md: 0 4px 6px -1px hsl(0 0% 0% / 0.08), 0 2px 4px -2px hsl(0 0% 0% / 0.06);
   --shadow-button: inset 0 0.5px 0 rgb(255 255 255 / 0.18), inset 0 0 0 0.5px rgb(0 0 0 / 0.18), 0 1px 2px rgb(0 0 0 / 0.08);
 
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial,
+  --font-sans: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial,
     sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
   --font-mono: 'SF Mono', 'Cascadia Code', 'Fira Code', Menlo, monospace;
 
@@ -45,32 +45,32 @@
   --transition-normal: 200ms ease;
 }
 
-/* ─── 暗色模式 ─── */
+/* ─── 暗色模式（妙言官方 theme-dark.css 深暖炭灰 + 柔青点缀） ─── */
 :root[data-theme="dark"] {
-  --background: oklch(0.165 0.008 80);
-  --foreground: oklch(0.91 0.008 90);
-  --card: oklch(0.205 0.009 80);
-  --card-foreground: oklch(0.91 0.008 90);
-  --primary: oklch(0.91 0.008 90);
-  --primary-foreground: oklch(0.18 0.008 80);
-  --secondary: oklch(0.245 0.01 80);
-  --secondary-foreground: oklch(0.84 0.008 90);
-  --muted: oklch(0.225 0.009 80);
-  --muted-foreground: oklch(0.64 0.009 90);
-  --accent: oklch(0.275 0.011 80);
-  --accent-foreground: oklch(0.91 0.008 90);
+  --background: #1E1D1B;
+  --foreground: #D6D1C6;
+  --card: #1E1D1B;
+  --card-foreground: #D6D1C6;
+  --primary: #54C59F;
+  --primary-foreground: #1E1D1B;
+  --secondary: #282724;
+  --secondary-foreground: #B5B1A7;
+  --muted: #282724;
+  --muted-foreground: #8C887F;
+  --accent: #2F2E2B;
+  --accent-foreground: #D6D1C6;
   --destructive: oklch(0.64 0.18 27);
-  --destructive-foreground: oklch(0.96 0.007 90);
-  --border: oklch(0.31 0.01 80);
-  --input: oklch(0.36 0.01 80);
-  --ring: oklch(0.68 0.13 255);
-  --interactive: oklch(0.68 0.13 255);
-  --interactive-soft: oklch(0.68 0.13 255 / 0.13);
-  --success: oklch(0.68 0.12 155);
-  --success-soft: oklch(0.68 0.12 155 / 0.12);
+  --destructive-foreground: #D6D1C6;
+  --border: #3A3936;
+  --input: #4A4843;
+  --ring: #54C59F;
+  --interactive: #54C59F;
+  --interactive-soft: #2F2E2B;
+  --success: #54C59F;
+  --success-soft: rgba(84, 197, 159, 0.14);
   --danger-soft: oklch(0.64 0.18 27 / 0.13);
-  --surface-sidebar: oklch(0.195 0.009 80);
-  --surface-hover: oklch(0.265 0.011 80);
+  --surface-sidebar: #1E1D1B;
+  --surface-hover: #282724;
 
   --shadow-sm: 0 1px 3px 0 hsl(0 0% 0% / 0.2), 0 1px 2px -1px hsl(0 0% 0% / 0.2);
   --shadow-md: 0 4px 6px -1px hsl(0 0% 0% / 0.3), 0 2px 4px -2px hsl(0 0% 0% / 0.2);
@@ -92,8 +92,7 @@ body {
   line-height: 1.6;
   color: var(--foreground);
   background: transparent;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  -webkit-font-smoothing: auto;
 }
 
 /* ─── 通用元素 ─── */

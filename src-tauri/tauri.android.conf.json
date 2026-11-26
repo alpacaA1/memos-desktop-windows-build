@@ -1,0 +1,9 @@
+{
+  "productName": "Plan",
+  "identifier": "com.memos.plan",
+  "app": {
+    "windows": [{ "label": "main", "title": "Plan", "url": "mobile.html", "visible": true, "transparent": false,
+      "decorations": true, "alwaysOnTop": false, "resizable": true, "fullscreen": false }]
+  },
+  "bundle": { "targets": "all", "android": { "minSdkVersion": 24 } }
+}

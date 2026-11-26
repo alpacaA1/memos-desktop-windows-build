@@ -1,4 +1,8 @@
 node_modules/
 dist/
+dist-desktop/
+memos-desktop
+.wrangler/
+.dev.vars
 *.local
 .DS_Store

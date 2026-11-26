@@ -2,9 +2,31 @@
 export interface MemoData {
   body: string
   tags: string[]
+  folder?: string
+  pinned?: boolean
+  photoIds?: string[]
   sourceTitle?: string
   sourceUrl?: string
 }
+
+/** Memo 列表排序字段与方向（本机偏好） */
+export type MemoSortField = 'savedAt' | 'updatedAt' | 'title'
+export type MemoSortDirection = 'desc' | 'asc'
+export interface MemoSortPreference {
+  field: MemoSortField
+  direction: MemoSortDirection
+}
+
+/** Memo 阅读与编辑字体、字号（本机偏好） */
+export type MemoFontFamily = 'system' | 'serif' | 'mono'
+export type MemoFontSize = 13 | 14 | 15 | 16 | 17 | 18
+export interface MemoTypographyPreferences {
+  fontFamily: MemoFontFamily
+  fontSize: MemoFontSize
+}
+
+/** Memo 主界面阅读视图模式 */
+export type MemoReadingMode = 'edit' | 'preview' | 'split'
 
 /** Popup 记录模式 */
 export type CaptureMode = 'memo' | 'todo'
@@ -81,6 +103,12 @@ export interface SavedMemoEntry {
   sha?: string
   body: string
   tags: string[]
+  /** 所属文件夹路径（支持用 `/` 分隔多级子文件夹，随原生日志同步；未设置时归入「未分类」） */
+  folder?: string
+  /** 是否在列表中置顶（随原生日志同步） */
+  pinned?: boolean
+  /** 关联的本地原图 ID 列表（随原生日志与照片库同步） */
+  photoIds?: string[]
   sourceTitle?: string
   sourceUrl?: string
   savedAt: string
@@ -109,6 +137,8 @@ export interface PlanItem {
   id: string
   title: string
   note: string
+  /** 收集时保留的原始网页链接，旧设备仍可原样保留此可选字段。 */
+  sourceUrl?: string
   companion: 'undecided' | 'solo' | 'together'
   /** 活动自身的固定日期 */
   eventDate?: string

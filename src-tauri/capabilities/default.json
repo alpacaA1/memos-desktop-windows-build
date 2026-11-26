@@ -4,7 +4,9 @@
   "description": "enables the default permissions",
   "windows": [
     "main",
-    "library"
+    "library",
+    "return",
+    "return-capture"
   ],
   "permissions": [
     "core:default"

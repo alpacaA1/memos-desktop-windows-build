@@ -176,6 +176,29 @@ fn prepare_at(
             "memo" => {
                 value["path"] = serde_json::json!(format!("restore-{restore_id}-{}.md", index + 1));
                 value.as_object_mut().ok_or("Memo 格式无效")?.remove("sha");
+                if let Some(existing_photos) = value.get("photoIds") {
+                    let photos = existing_photos
+                        .as_array()
+                        .ok_or("照片引用无效")?
+                        .iter()
+                        .map(|old| {
+                            old.as_str()
+                                .and_then(|old| photo_ids.get(old))
+                                .map(|id| serde_json::json!(id))
+                                .ok_or("备份中缺少关联原图")
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    value["photoIds"] = serde_json::json!(photos);
+                }
+                if let Some(mut body) = value["body"].as_str().map(str::to_string) {
+                    for (old, new) in &photo_ids {
+                        let old_uri = format!("memo-photo://{old}");
+                        if body.contains(&old_uri) {
+                            body = body.replace(&old_uri, &format!("memo-photo://{new}"));
+                        }
+                    }
+                    value["body"] = serde_json::json!(body);
+                }
                 "savedMemos"
             }
             "todo" => {
@@ -278,7 +301,7 @@ pub(crate) fn write_same(path: &Path, content: &[u8]) -> Result<(), String> {
     file.write_all(content)
         .and_then(|_| file.sync_all())
         .map_err(|error| error.to_string())?;
-    fs::hard_link(&temporary, path).map_err(|error| error.to_string())?;
+    crate::photo_store::link_or_publish_new(&temporary, path).map_err(|error| error.to_string())?;
     sync_dir(path.parent().ok_or("恢复路径无效")?)
 }
 

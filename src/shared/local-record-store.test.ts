@@ -56,6 +56,197 @@ afterEach(() => {
 })
 
 describe('journal-backed daily storage', () => {
+  it('does not resurrect a Plan when its tombstone arrives during a new-record commit retry', async () => {
+    mocks.initialized = true
+    const item = plan('shared-deleted')
+    const original = mocks.invoke.getMockImplementation()!
+    let raced = false
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, any>) => {
+      if (command === 'commit_local_record_changes' && !raced) {
+        raced = true
+        append([{ kind: 'plan', recordId: item.id, parents: [], operation: 'put', value: item }])
+        append([{ kind: 'plan', recordId: item.id, parents: ['device-a-1'], operation: 'delete' }])
+        return { committed: false, view: view() }
+      }
+      return original(command, args)
+    })
+    const settings = await import('./settings')
+    await expect(settings.savePlanItemIfCurrent(null, item)).rejects.toThrow('已被删除')
+    expect(await settings.getPlanItems()).toEqual([])
+    expect(mocks.events).toHaveLength(2)
+  })
+  it('reschedules multiple Todos in one transaction and retains text, completion and Plan links', async () => {
+    mocks.initialized = true
+    const a = { ...todo('a'), planId: 'plan-one' }; const b = { ...todo('b'), completed: true }; const untouched = todo('untouched')
+    append([a, b, untouched].map((value) => ({ kind: 'todo', recordId: value.id, parents: [], operation: 'put', value })))
+    const settings = await import('./settings')
+    await settings.rescheduleTodoItems(['a', 'b'], '')
+    const calls = mocks.invoke.mock.calls.filter(([command]) => command === 'commit_local_record_changes')
+    expect(calls).toHaveLength(1); expect(calls[0][1].drafts).toHaveLength(2)
+    expect(await settings.getTodoItems()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'a', date: '', text: 'a', planId: 'plan-one', completed: false }),
+      expect.objectContaining({ id: 'b', date: '', completed: true }), untouched,
+    ]))
+    const before = mocks.events.length
+    await expect(settings.rescheduleTodoItems(['a', 'missing'], '2026-10-11')).rejects.toThrow('重新选择')
+    await expect(settings.rescheduleTodoItems(['a'], '2026-02-30')).rejects.toThrow('日期无效')
+    expect(mocks.events).toHaveLength(before)
+  })
+
+  it('adds Memo tags atomically and rejects a reused path belonging to a different record', async () => {
+    mocks.initialized = true
+    const a = { id: 'a', path: 'a.md', body: 'A', tags: ['old'], savedAt: now }; const b = { ...a, id: 'b', path: 'b.md', body: 'B' }
+    append([a, b].map((value) => ({ kind: 'memo', recordId: value.id, parents: [], operation: 'put', value })))
+    const settings = await import('./settings')
+    expect(await settings.addTagsToMemos([a, b], ['new', '#old', 'new'])).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'a', tags: ['old', 'new'], body: 'A' }), expect.objectContaining({ id: 'b', tags: ['old', 'new'], body: 'B' }),
+    ]))
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'commit_local_record_changes')).toHaveLength(1)
+    append([{ kind: 'memo', recordId: 'a', parents: ['device-a-3'], operation: 'delete' },
+      { kind: 'memo', recordId: 'replacement', parents: [], operation: 'put', value: { ...a, id: 'replacement' } }])
+    const before = mocks.events.length
+    await expect(settings.addTagsToMemos([a, b], ['wrong'])).rejects.toThrow('重新选择')
+    expect(mocks.events).toHaveLength(before)
+  })
+
+  it('only changes the selected Memo ID when independent records share the same Markdown path', async () => {
+    mocks.initialized = true
+    const a = { id: 'a', path: 'shared.md', body: 'A', tags: [], savedAt: now }; const b = { ...a, id: 'b', body: 'B' }
+    append([a, b].map((value) => ({ kind: 'memo', recordId: value.id, parents: [], operation: 'put', value })))
+    const settings = await import('./settings')
+    expect(await settings.addTagsToMemos([a], ['chosen'])).toEqual([expect.objectContaining({ id: 'a', tags: ['chosen'] })])
+    expect(await settings.getSavedMemos()).toContainEqual(b)
+    expect(mocks.events).toHaveLength(3)
+  })
+
+  it('rejects the entire Memo tag batch when one selected record has concurrent heads', async () => {
+    seedMemoConflict()
+    const normal = { id: 'normal', path: 'normal.md', body: 'Normal', tags: [], savedAt: now }
+    append([{ kind: 'memo', recordId: 'normal', parents: [], operation: 'put', value: normal }])
+    const settings = await import('./settings'); const entries = await settings.getSavedMemos()
+    const before = mocks.events.length
+    await expect(settings.addTagsToMemos(entries.filter((entry) => entry.id === 'memo.md' || entry.id === 'normal'), ['tag'])).rejects.toThrow('同步冲突')
+    expect(mocks.events).toHaveLength(before)
+  })
+
+  function seedMemoConflict(deleted = false) {
+    mocks.initialized = true
+    const value = { id: 'memo.md', path: 'memo.md', body: '原始', tags: ['标签'], savedAt: now }
+    append([{ kind: 'memo', recordId: value.id, parents: [], operation: 'put', value }])
+    append([{ kind: 'memo', recordId: value.id, parents: ['device-a-1'], operation: 'put', value: { ...value, body: '版本 A' } }])
+    append([deleted ? { kind: 'memo', recordId: value.id, parents: ['device-a-1'], operation: 'delete' }
+      : { kind: 'memo', recordId: value.id, parents: ['device-a-1'], operation: 'put', value: { ...value, body: '版本 B', tags: ['另一标签'] } }])
+  }
+
+  it('resolves reviewed memo heads together and survives restart without recurring conflicts', async () => {
+    seedMemoConflict()
+    const store = await import('./local-record-store')
+    const [conflict] = await store.getMemoConflicts()
+    expect(conflict.versions.map((version) => version.memo?.body)).toEqual(['版本 A', '版本 B'])
+    const saved = await store.resolveMemoConflict(conflict, 'device-a-3', '手动合并')
+    expect(saved).toMatchObject({ id: 'memo.md', path: 'memo.md', body: '手动合并', tags: ['另一标签'] })
+    expect(mocks.events[mocks.events.length - 1]).toMatchObject({ parents: ['device-a-2', 'device-a-3'], recordId: 'memo.md' })
+    vi.resetModules()
+    const restarted = await import('./local-record-store')
+    expect(await restarted.getMemoConflicts()).toEqual([])
+    expect(await restarted.getRecordList('memo')).toMatchObject([{ id: 'memo.md', body: '手动合并' }])
+    expect(mocks.events).toHaveLength(4)
+  })
+
+  it('rejects a changed conflict after a competing commit without publishing the reviewed draft', async () => {
+    seedMemoConflict()
+    const store = await import('./local-record-store')
+    const [conflict] = await store.getMemoConflicts()
+    const implementation = mocks.invoke.getMockImplementation()!
+    mocks.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'commit_local_record_changes') {
+        append([{ kind: 'memo', recordId: 'memo.md', parents: ['device-a-2'], operation: 'put',
+          value: { ...conflict.versions[0].memo!, body: '查看后的新修改' } }])
+        return { committed: false, view: view() }
+      }
+      return implementation(cmd, args)
+    })
+    await expect(store.resolveMemoConflict(conflict, 'device-a-2', '过期合并')).rejects.toThrow('版本已变化')
+    expect(mocks.events).toHaveLength(4)
+    expect(mocks.events[mocks.events.length - 1]).toMatchObject({ value: { body: '查看后的新修改' } })
+  })
+
+  it('restores edit-versus-delete conflicts using both heads without changing identity', async () => {
+    seedMemoConflict(true)
+    const store = await import('./local-record-store')
+    const [conflict] = await store.getMemoConflicts()
+    expect(conflict.versions[1].memo).toBeNull()
+    await store.resolveMemoConflict(conflict, 'device-a-2', '版本 A')
+    expect(await store.getMemoConflicts()).toEqual([])
+    expect(await store.getRecordList('memo')).toMatchObject([{ id: 'memo.md', path: 'memo.md', body: '版本 A' }])
+  })
+
+  it.each(['todo', 'plan', 'tag'] as const)('merges %s branches with all heads and retains chosen fields', async (kind) => {
+    mocks.initialized = true
+    const value = kind === 'todo' ? todo('record') : kind === 'plan' ? { ...plan('record'), photoIds: ['photo-1'] } : { id: 'record', name: '旧名称', hue: 200 }
+    append([{ kind, recordId: 'record', parents: [], operation: 'put', value } as LocalSyncDraft])
+    append([{ kind, recordId: 'record', parents: ['device-a-1'], operation: 'put', value: { ...value, ...(kind === 'tag' ? { name: '新名称' } : kind === 'todo' ? { text: '分支 A' } : { note: '分支 A' }) } } as LocalSyncDraft])
+    append([{ kind, recordId: 'record', parents: ['device-a-1'], operation: 'delete' }])
+    const store = await import('./local-record-store')
+    const [conflict] = await store.getRecordConflicts()
+    expect(conflict.kind).toBe(kind)
+    await expect(store.mutateRecordList(kind, (list) => ({ list: [], result: undefined }))).rejects.toThrow('同步冲突')
+    await store.saveReviewedRecord(conflict, 'device-a-2')
+    expect(mocks.events[mocks.events.length - 1]).toMatchObject({ kind, recordId: 'record', parents: ['device-a-2', 'device-a-3'] })
+    expect(await store.getRecordConflicts()).toEqual([])
+    expect(await store.getRecordList(kind)).toMatchObject([{ id: 'record', ...(kind === 'plan' ? { photoIds: ['photo-1'], note: '分支 A' } : {}) }])
+  })
+
+  it('keeps deletion as an explicit reviewed merge and allows a later recycle-bin restore', async () => {
+    seedMemoConflict(true)
+    const store = await import('./local-record-store')
+    const [conflict] = await store.getRecordConflicts()
+    expect(await store.saveReviewedRecord(conflict, 'device-a-3')).toBeNull()
+    const [deleted] = await store.getRecordHistory()
+    expect(deleted).toMatchObject({ deleted: true, conflicted: false })
+    const restored = await store.saveReviewedRecord(deleted, 'device-a-2')
+    expect(restored).toMatchObject({ id: 'memo.md', path: 'memo.md', body: '版本 A' })
+    expect(mocks.events).toHaveLength(5)
+    expect(mocks.events[mocks.events.length - 1]).toMatchObject({ parents: ['device-a-4'] })
+    vi.resetModules()
+    expect(await (await import('./local-record-store')).getRecordList('memo')).toMatchObject([{ id: 'memo.md', body: '版本 A' }])
+  })
+
+  it('rejects stale restore previews, missing associations and colliding memo paths', async () => {
+    mocks.initialized = true
+    append([{ kind: 'todo', recordId: 'a', parents: [], operation: 'put', value: todo('a') }])
+    const store = await import('./local-record-store')
+    const [old] = await store.getRecordHistory()
+    append([{ kind: 'todo', recordId: 'a', parents: ['device-a-1'], operation: 'put', value: { ...todo('a'), text: '新修改' } }])
+    await expect(store.saveReviewedRecord(old, 'device-a-1')).rejects.toThrow('版本已变化')
+    append([{ kind: 'todo', recordId: 'linked', parents: [], operation: 'put', value: { ...todo('linked'), planId: 'missing' } }])
+    const linked = (await store.getRecordHistory()).find((record) => record.recordId === 'linked')!
+    await expect(store.saveReviewedRecord(linked, 'device-a-3')).rejects.toThrow('关联 Plan 已删除')
+    append([{ kind: 'memo', recordId: 'old', parents: [], operation: 'put', value: { id: 'old', path: 'same.md', body: '旧', tags: [], savedAt: now } }])
+    append([{ kind: 'memo', recordId: 'old', parents: ['device-a-4'], operation: 'delete' }])
+    append([{ kind: 'memo', recordId: 'new', parents: [], operation: 'put', value: { id: 'new', path: 'same.md', body: '新', tags: [], savedAt: now } }])
+    const deleted = (await store.getRecordHistory()).find((record) => record.recordId === 'old')!
+    await expect(store.saveReviewedRecord(deleted, 'device-a-4')).rejects.toThrow('同名 Markdown')
+    expect(mocks.events).toHaveLength(6)
+  })
+
+  it('rejects a restore that races another window and never commits an obsolete draft', async () => {
+    mocks.initialized = true
+    append([{ kind: 'todo', recordId: 'a', parents: [], operation: 'put', value: todo('a') }])
+    const store = await import('./local-record-store')
+    const [reviewed] = await store.getRecordHistory()
+    const implementation = mocks.invoke.getMockImplementation()!
+    mocks.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'commit_local_record_changes') {
+        append([{ kind: 'todo', recordId: 'a', parents: ['device-a-1'], operation: 'put', value: { ...todo('a'), text: '另一窗口' } }])
+        return { committed: false, view: view() }
+      }
+      return implementation(cmd, args)
+    })
+    await expect(store.saveReviewedRecord(reviewed, 'device-a-1')).rejects.toThrow('版本已变化')
+    expect(mocks.events).toHaveLength(2)
+  })
+
   it('reads committed remote events without treating them as local sequence numbers', async () => {
     mocks.initialized = true
     const remote = { version: 1, changeId: 'device-b-1', deviceId: 'device-b', sequence: 1,

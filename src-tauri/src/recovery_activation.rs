@@ -178,8 +178,7 @@ fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
-    fs::hard_link(&temporary, target).map_err(|error| error.to_string())?;
-    fs::remove_file(&temporary).map_err(|error| error.to_string())?;
+    crate::photo_store::link_or_publish_new(&temporary, target).map_err(|error| error.to_string())?;
     sync_dir(target.parent().ok_or("恢复路径无效")?)?;
     Ok(())
 }

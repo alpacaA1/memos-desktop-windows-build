@@ -2,22 +2,41 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { getTauriVersion, getVersion } from '@tauri-apps/api/app'
-import { getDefaultSettings, getSavedMemos, getSettings, saveSettings } from '../shared/settings'
+import {
+  MEMO_FONT_SIZES,
+  getDefaultMemoTypographyPreferences,
+  getDefaultSettings,
+  getMemoTypographyPreferences,
+  getSavedMemos,
+  getSettings,
+  saveMemoTypographyPreferences,
+  saveSettings,
+} from '../shared/settings'
+import { buildMemoExportFiles } from '../shared/memo-format'
+import { usesNativeRecordStore } from '../shared/storage-adapter'
 import { createLocalBackup, getLocalDataInventory, type LocalDataInventory } from '../shared/local-backup'
 import { BrandGlyph } from '../shared/BrandGlyph'
 import { DeleteConfirmation } from './DeleteConfirmation'
+import { CaptureShortcutSettings, type CaptureShortcutSettingsHandle } from './CaptureShortcutSettings'
+import { ChevronIcon } from './ChevronIcon'
+import { BackupTransferSettings } from './BackupTransferSettings'
 import { activateLocalBackupRecovery, createRestorationId, listLocalBackups, previewLocalBackup, restoreLocalBackup, type LocalBackupSummary, type LocalBackupPreview, type BackupRestorationResult, type RecoveryActivationResult } from '../shared/backup-restoration'
 import { checkPeriodicBackup, getPeriodicBackupStatus, subscribePeriodicBackup } from '../shared/periodic-backup'
-import { syncWebDavOnce, type ManualSyncReport } from '../shared/webdav-sync'
+import { syncCloudflareOnce, syncWebDavOnce, type ManualSyncReport } from '../shared/webdav-sync'
+import { getSyncProvider, setSyncProvider, type SyncProvider } from '../shared/sync-provider'
 import { getAutoSyncPreferences, getAutoSyncStatus, notifyAutoSyncSettingsChanged, saveAutoSyncPreferences, AUTO_SYNC_STATUS_KEY, type AutoSyncPreferences, type AutoSyncStatus } from '../shared/auto-webdav-sync'
-import type { DesktopBlurBehavior, ExtensionSettings } from '../shared/types'
+import type { DesktopBlurBehavior, ExtensionSettings, MemoFontFamily, MemoFontSize, MemoTypographyPreferences } from '../shared/types'
 
 interface SettingsInterfaceProps {
+  initialSection?: SettingsSection
   onMessage: (message: string) => void
+  onDirtyChange?: (dirty: boolean) => void
+  onBusyChange?: (busy: boolean) => void
 }
 
 type SettingsSection = 'general' | 'storage' | 'sync' | 'github' | 'about'
 type CredentialStatus = { configured: boolean; username: string | null }
+type CloudflareCredentialStatus = { configured: boolean; endpoint: string | null }
 
 const sections: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: '通用' },
@@ -34,9 +53,46 @@ function formatBytes(bytes: number): string {
   return `${(bytes / divisor).toFixed(1)} ${unit}`
 }
 
-function AboutPanel() {
+type LocalUpdateInfo = {
+  supported: boolean
+  currentVersion: string
+  workspaceVersion: string | null
+  builtVersion: string | null
+  installedVersion: string | null
+  projectDir: string
+  targetAppPath: string
+  canBuild: boolean
+}
+
+type LocalUpdateResult = {
+  installedVersion: string
+  targetAppPath: string
+  relaunching: boolean
+}
+
+function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) => void; onBusyChange?: (busy: boolean) => void }) {
   const [appVersion, setAppVersion] = useState('读取中…')
   const [tauriVersion, setTauriVersion] = useState('读取中…')
+  const [updateInfo, setUpdateInfo] = useState<LocalUpdateInfo | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [updatingMode, setUpdatingMode] = useState<'install' | 'rebuild' | null>(null)
+  const [updateError, setUpdateError] = useState<string | null>(null)
+  const [updateNote, setUpdateNote] = useState<string | null>(null)
+
+  const refreshUpdateInfo = async (silent = false) => {
+    setChecking(true)
+    if (!silent) setUpdateError(null)
+    try {
+      const info = await invoke<LocalUpdateInfo>('check_local_update', {})
+      if (info && typeof info === 'object') setUpdateInfo(info)
+    } catch (error) {
+      if (!silent) {
+        setUpdateError(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setChecking(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -45,8 +101,31 @@ function AboutPanel() {
       setAppVersion(app.status === 'fulfilled' ? app.value : '暂不可用')
       setTauriVersion(tauri.status === 'fulfilled' ? tauri.value : '暂不可用')
     })
+    void refreshUpdateInfo(true)
     return () => { active = false }
   }, [])
+
+  const runUpdate = async (rebuild: boolean) => {
+    setUpdatingMode(rebuild ? 'rebuild' : 'install')
+    setUpdateError(null)
+    setUpdateNote(rebuild ? '正在本地重新构建并替换安装，可能需要 1–2 分钟…' : '正在替换应用并准备重启…')
+    onBusyChange?.(true)
+    try {
+      const result = await invoke<LocalUpdateResult>('install_local_update', { rebuild })
+      const msg = `已安装 ${result.installedVersion}，正在重启应用…`
+      setUpdateNote(msg)
+      onMessage(msg)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      setUpdateError(msg)
+      setUpdateNote(null)
+      onBusyChange?.(false)
+    } finally {
+      setUpdatingMode(null)
+    }
+  }
+
+  const busy = checking || updatingMode !== null
 
   return <div className="main-settings-about">
     <header className="main-settings-about-header">
@@ -55,25 +134,59 @@ function AboutPanel() {
     </header>
     <div className="main-settings-about-panel">
       <div className="main-settings-about-brand">
-        <BrandGlyph size={112} />
-        <h2>Memos Quick Capture</h2>
-        <p>随时记录 Memo 和 Todo 的桌面工具。</p>
+        <BrandGlyph size={64} />
+        <div className="main-settings-about-brand-copy">
+          <h2>Memos Quick Capture</h2>
+          <p>随时记录 Memo 和 Todo 的桌面工具。</p>
+        </div>
       </div>
       <dl className="main-settings-about-details">
         <div><dt>应用版本</dt><dd>{appVersion}</dd></div>
         <div><dt>Tauri 版本</dt><dd>{tauriVersion}</dd></div>
+        {updateInfo?.supported && (
+          <>
+            <div><dt>源码版本</dt><dd>{updateInfo.workspaceVersion ?? '未找到项目目录'}</dd></div>
+            <div><dt>已构建版本</dt><dd>{updateInfo.builtVersion ?? '未构建'}</dd></div>
+            <div><dt>更新目标</dt><dd className="main-settings-about-path" title={updateInfo.targetAppPath}>{updateInfo.targetAppPath}</dd></div>
+          </>
+        )}
       </dl>
+      {updateInfo?.supported && (
+        <div className="main-settings-about-update">
+          <div className="main-settings-about-update-actions">
+            <button type="button" className="main-settings-action-secondary" disabled={busy} onClick={() => void refreshUpdateInfo(false)}>
+              {checking ? '检查中…' : '检查更新'}
+            </button>
+            <button type="button" className="main-settings-action-primary" disabled={busy || !updateInfo.builtVersion} onClick={() => void runUpdate(false)}>
+              {updatingMode === 'install' ? '安装中…' : updateInfo.builtVersion ? `安装已构建版本 (${updateInfo.builtVersion})` : '暂无已构建版本'}
+            </button>
+            <button type="button" className="main-settings-action-secondary" disabled={busy || !updateInfo.canBuild} onClick={() => void runUpdate(true)}>
+              {updatingMode === 'rebuild' ? '构建并更新中…' : '重新构建并更新'}
+            </button>
+          </div>
+          {updateNote && <p className="main-settings-about-update-note" role="status">{updateNote}</p>}
+          {updateError && <pre className="main-settings-about-update-error" role="alert">{updateError}</pre>}
+        </div>
+      )}
     </div>
   </div>
 }
 
-export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
+export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, initialSection = 'general' }: SettingsInterfaceProps) {
   const [settings, setSettings] = useState<ExtensionSettings>(getDefaultSettings)
+  const [typography, setTypography] = useState<MemoTypographyPreferences>(getDefaultMemoTypographyPreferences)
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(() => localStorage.getItem('memos_always_on_top') !== 'false')
   const [autostartEnabled, setAutostartEnabled] = useState<boolean | null>(null)
   const [updatingAutostart, setUpdatingAutostart] = useState(false)
-  const [activeSection, setActiveSection] = useState<SettingsSection>('general')
+  const shortcutSettings = useRef<CaptureShortcutSettingsHandle>(null)
+  const [shortcutsDirty, setShortcutsDirty] = useState(false)
+  const [shortcutsBusy, setShortcutsBusy] = useState(false)
+  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
   const [saving, setSaving] = useState(false)
+  const [savedSettings, setSavedSettings] = useState<ExtensionSettings | null>(null)
+  const [saveError, setSaveError] = useState(false)
+  const settingsDirty = savedSettings !== null && JSON.stringify(settings) !== JSON.stringify(savedSettings)
+  const generalDirty = settingsDirty || shortcutsDirty
   const [inventory, setInventory] = useState<LocalDataInventory | null>(null)
   const [inspecting, setInspecting] = useState(false)
   const [backingUp, setBackingUp] = useState(false)
@@ -90,18 +203,66 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
   const [confirmingRestore, setConfirmingRestore] = useState(false)
   const [confirmingActivation, setConfirmingActivation] = useState(false)
   const [newRestoreOperation, setNewRestoreOperation] = useState(false)
+  const [syncProvider, setSyncProviderState] = useState<SyncProvider>(getSyncProvider)
   const [syncAccount, setSyncAccount] = useState('')
   const [syncPassword, setSyncPassword] = useState('')
+  const [cfEndpoint, setCfEndpoint] = useState('')
+  const [cfToken, setCfToken] = useState('')
   const [syncBusy, setSyncBusy] = useState(false)
   const [syncReport, setSyncReport] = useState<ManualSyncReport | null>(null)
   const [savedSyncCredentials, setSavedSyncCredentials] = useState<CredentialStatus | null>(null)
+  const [savedCfCredentials, setSavedCfCredentials] = useState<CloudflareCredentialStatus | null>(null)
   const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatus | null>(getAutoSyncStatus)
   const [autoSyncPreferences, setAutoSyncPreferences] = useState<AutoSyncPreferences>(getAutoSyncPreferences)
-  const [credentialBusy, setCredentialBusy] = useState(false)
-  const storageBusy = inspecting || backingUp || verifyingBackup || restoreBusy
+  const [credentialAction, setCredentialAction] = useState<'save' | 'clear' | null>(null)
+  const [credentialReadError, setCredentialReadError] = useState('')
+  const [credentialSaveError, setCredentialSaveError] = useState('')
+  const [verifyingCredentials, setVerifyingCredentials] = useState(false)
+  const [connectionCheck, setConnectionCheck] = useState<{ state: 'ok' | 'error'; detail: string } | null>(null)
+  const [transferBusy, setTransferBusy] = useState(false)
+  const [exportMemosDir, setExportMemosDir] = useState('')
+  const [exportingMemos, setExportingMemos] = useState(false)
+  const [exportedMemosResult, setExportedMemosResult] = useState<{ path: string; count: number } | null>(null)
+  const storageBusy = inspecting || backingUp || verifyingBackup || restoreBusy || transferBusy || exportingMemos
   const contentRef = useRef<HTMLDivElement>(null)
+  const isCloudflare = syncProvider === 'cloudflare'
+  const activeSavedCredentials = isCloudflare ? savedCfCredentials : savedSyncCredentials
+  const activeIdentifier = isCloudflare ? cfEndpoint.trim() : syncAccount.trim()
+  const activeSecret = isCloudflare ? cfToken : syncPassword
+  const savedIdentifier = isCloudflare ? (savedCfCredentials?.endpoint || '') : (savedSyncCredentials?.username || '')
+  const credentialsDirty = !!activeSecret || activeIdentifier !== savedIdentifier
+  const dirty = generalDirty || credentialsDirty
+  const useSavedSyncCredentials = !!activeSavedCredentials?.configured && savedIdentifier === activeIdentifier && !activeSecret
+  const canUseSyncCredentials = !!activeIdentifier && (!!activeSecret || useSavedSyncCredentials)
+  const credentialBusy = credentialAction !== null
+  const syncActionsBusy = syncBusy || credentialBusy || verifyingCredentials
+  const secretLabel = isCloudflare ? 'Worker 和 Token' : '账号和密码'
+  const credentialSaveDetail = credentialAction === 'save' ? '正在保存到本机系统安全存储…'
+    : credentialAction === 'clear' ? `正在移除已保存的${secretLabel}…`
+    : credentialSaveError ? `保存失败：${credentialSaveError}；输入仍保留${activeSavedCredentials?.configured ? '，先前保存的凭据仍保留' : ''}`
+      : credentialReadError ? `无法读取保存状态，可重新保存${secretLabel}`
+        : !activeSavedCredentials ? '正在读取保存状态…'
+          : credentialsDirty ? `当前${isCloudflare ? 'Worker 地址或 Token' : '账号或密码'}有未保存的修改${activeSavedCredentials.configured ? `（已保存：${savedIdentifier}）` : ''}`
+            : activeSavedCredentials.configured ? `已保存到本机系统安全存储 · ${savedIdentifier}` : `尚未保存${secretLabel}`
 
-  useEffect(() => { void getSettings().then(setSettings) }, [])
+  useEffect(() => {
+    let active = true
+    void getSettings().then((value) => {
+      if (active) { setSettings(value); setSavedSettings(value) }
+    }).catch(() => { if (active) onMessage('设置读取失败，请重新打开设置') })
+    void getMemoTypographyPreferences().then((value) => {
+      if (active) setTypography(value)
+    }).catch(() => { if (active) onMessage('字体设置读取失败') })
+    return () => { active = false }
+  }, [])
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  useEffect(() => { onBusyChange?.(saving || shortcutsBusy || storageBusy || syncActionsBusy) }, [saving, shortcutsBusy, storageBusy, syncActionsBusy, onBusyChange])
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
   useEffect(() => subscribePeriodicBackup(setPeriodicBackup), [])
   useEffect(() => {
     let active = true
@@ -109,7 +270,14 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
       if (!active || !status || typeof status !== 'object') return
       setSavedSyncCredentials(status)
       if (status.username) setSyncAccount((current) => current || status.username || '')
-    }).catch(() => { if (active) onMessage('系统凭据状态读取失败，仍可手动同步') })
+    }).catch(() => { if (active) { setCredentialReadError('系统凭据状态读取失败'); onMessage('系统凭据状态读取失败，仍可手动同步') } })
+    void invoke<CloudflareCredentialStatus>('get_cloudflare_credential_status').then((status) => {
+      if (!active || !status || typeof status !== 'object') return
+      setSavedCfCredentials(status)
+      if (status.endpoint) setCfEndpoint((current) => current || status.endpoint || '')
+    }).catch(() => {
+      if (active) setSavedCfCredentials({ configured: false, endpoint: null })
+    })
     const refresh = () => setAutoSyncStatus(getAutoSyncStatus())
     const onStorage = (event: StorageEvent) => { if (event.key === AUTO_SYNC_STATUS_KEY) refresh() }
     window.addEventListener('storage', onStorage)
@@ -126,9 +294,7 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
   }, [])
 
   useEffect(() => {
-    if (activeSection !== 'about') {
-      contentRef.current?.querySelector<HTMLElement>(`#settings-${activeSection}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
-    }
+    if (contentRef.current) contentRef.current.scrollTop = 0
   }, [activeSection])
 
   const update = (patch: Partial<ExtensionSettings>) => setSettings((current) => ({ ...current, ...patch }))
@@ -161,12 +327,16 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (!generalDirty || saving || shortcutsBusy) return
     setSaving(true)
+    setSaveError(false)
     try {
-      await saveSettings(settings)
-      onMessage('设置已保存')
-    } catch {
-      onMessage('设置保存失败')
+      if (shortcutsDirty) await shortcutSettings.current?.save()
+      if (settingsDirty) { await saveSettings(settings); setSavedSettings(settings) }
+      onMessage('常规设置已保存')
+    } catch (error) {
+      setSaveError(true)
+      onMessage(error instanceof Error ? error.message : '设置保存失败')
     } finally {
       setSaving(false)
     }
@@ -208,6 +378,42 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
       onMessage(error instanceof Error ? error.message : String(error))
     } finally {
       setVerifyingBackup(false)
+    }
+  }
+
+  const exportAllMemos = async () => {
+    setExportingMemos(true)
+    setExportedMemosResult(null)
+    try {
+      const allMemos = await getSavedMemos()
+      const exportable = allMemos.filter((memo) => !(memo.id && memo.id.startsWith('conflict-')))
+      if (!exportable.length) {
+        onMessage('当前没有可导出的 Memo')
+        return
+      }
+      const files = buildMemoExportFiles(exportable)
+      if (usesNativeRecordStore()) {
+        const destination = exportMemosDir.trim()
+        if (!destination) {
+          onMessage('请输入导出目标目录的完整路径')
+          return
+        }
+        const path = await invoke<string>('export_memo_files', { destination, files })
+        setExportedMemosResult({ path, count: files.length })
+        onMessage(`已按子文件夹与标题导出全部 ${files.length} 篇 Memo`)
+      } else {
+        const url = URL.createObjectURL(new Blob([files.map((file) => file.content).join('\n\n---\n\n')], { type: 'text/markdown;charset=utf-8' }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = 'memos-export.md'
+        link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        onMessage(`已导出 ${files.length} 篇 Memo`)
+      }
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setExportingMemos(false)
     }
   }
 
@@ -263,48 +469,111 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
     finally { setRestoreBusy(false) }
   }
 
+  const switchSyncProvider = (provider: SyncProvider) => {
+    setSyncProvider(provider)
+    setSyncProviderState(provider)
+    setCredentialSaveError('')
+    setConnectionCheck(null)
+    setSyncReport(null)
+    notifyAutoSyncSettingsChanged()
+    window.dispatchEvent(new Event('storage'))
+  }
+
   const syncOnce = async () => {
-    if (syncBusy) return
+    if (syncActionsBusy || !canUseSyncCredentials) return
     setSyncBusy(true)
     setSyncReport(null)
     try {
-      const useSaved = savedSyncCredentials?.configured && savedSyncCredentials.username === syncAccount.trim() && !syncPassword
-      const report = await syncWebDavOnce(useSaved ? undefined : syncAccount, useSaved ? undefined : syncPassword, settings.localMemosDir)
+      const report = isCloudflare
+        ? await syncCloudflareOnce(useSavedSyncCredentials ? undefined : cfEndpoint, useSavedSyncCredentials ? undefined : cfToken, settings.localMemosDir)
+        : await syncWebDavOnce(useSavedSyncCredentials ? undefined : syncAccount, useSavedSyncCredentials ? undefined : syncPassword, settings.localMemosDir)
       setSyncReport(report)
       if (report.remaining) onMessage(`已上传 ${report.uploaded} 条，仍有 ${report.remaining} 条待同步；稍后继续`)
       else if (report.markdownFailures) onMessage(`记录已拉取，${report.markdownFailures} 个 Markdown 副本未写入，请核对`)
       else if (report.conflicts) onMessage(`已同步，另保留 ${report.conflicts} 条并发修改副本，请核对`)
-      else onMessage(`同步完成：上传 ${report.uploaded} 条，拉取 ${report.imported} 条`)
+      else onMessage(!report.uploaded && !report.imported ? '同步完成：云端已是最新，无新增变更' : `同步完成：上传 ${report.uploaded} 条，拉取 ${report.imported} 条`)
     } catch (error) {
       onMessage(`${error instanceof Error ? error.message : String(error)}；本地记录及待同步状态会保留`)
     } finally { setSyncBusy(false) }
   }
 
   const saveSyncCredentials = async () => {
-    if (credentialBusy || !syncAccount.trim() || !syncPassword) return
-    setCredentialBusy(true)
+    if (syncActionsBusy || !activeIdentifier || !activeSecret) return
+    setCredentialAction('save')
+    setCredentialSaveError('')
     try {
-      await getSavedMemos()
-      const status = await invoke<CredentialStatus>('save_webdav_credentials', { username: syncAccount.trim(), appPassword: syncPassword })
-      setSavedSyncCredentials(status)
-      setSyncPassword('')
-      notifyAutoSyncSettingsChanged()
-      onMessage('账号已验证，应用密码已保存到系统凭据存储；自动同步已开启')
-    } catch (error) { onMessage(error instanceof Error ? error.message : String(error)) }
-    finally { setCredentialBusy(false) }
+      if (isCloudflare) {
+        const status = await invoke<CloudflareCredentialStatus>('save_cloudflare_credentials', { endpoint: cfEndpoint.trim(), token: cfToken })
+        setSavedCfCredentials(status)
+        setCfToken('')
+        setCfEndpoint(status.endpoint || cfEndpoint.trim())
+        setCredentialReadError('')
+        notifyAutoSyncSettingsChanged()
+        onMessage('Cloudflare Worker 地址和 Token 已保存到本机系统安全存储；连接验证可单独进行')
+      } else {
+        const status = await invoke<CredentialStatus>('save_webdav_credentials', { username: syncAccount.trim(), appPassword: syncPassword })
+        setSavedSyncCredentials(status)
+        setSyncPassword('')
+        setSyncAccount(status.username || syncAccount.trim())
+        setCredentialReadError('')
+        notifyAutoSyncSettingsChanged()
+        onMessage('坚果云账号和密码已保存到本机系统安全存储；连接验证可单独进行')
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      setCredentialSaveError(detail)
+      onMessage(detail)
+    }
+    finally { setCredentialAction(null) }
+  }
+
+  const verifySyncCredentials = async () => {
+    if (syncActionsBusy || !canUseSyncCredentials) return
+    setVerifyingCredentials(true)
+    setConnectionCheck(null)
+    try {
+      if (isCloudflare) {
+        await invoke('verify_cloudflare_credentials', useSavedSyncCredentials ? {} : { endpoint: cfEndpoint.trim(), token: cfToken })
+        setConnectionCheck({ state: 'ok', detail: '验证通过' })
+        onMessage('Cloudflare Worker 连接验证通过')
+      } else {
+        await invoke('verify_webdav_credentials', useSavedSyncCredentials ? {} : { username: syncAccount.trim(), appPassword: syncPassword })
+        setConnectionCheck({ state: 'ok', detail: '验证通过' })
+        onMessage('坚果云连接验证通过')
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      setConnectionCheck({ state: 'error', detail })
+      onMessage(`连接验证失败：${detail}${!credentialsDirty && activeSavedCredentials?.configured ? `；已保存的${secretLabel}仍保留` : ''}`)
+    } finally { setVerifyingCredentials(false) }
   }
 
   const clearSyncCredentials = async () => {
-    if (credentialBusy) return
-    setCredentialBusy(true)
+    if (syncActionsBusy) return
+    setCredentialAction('clear')
+    setCredentialSaveError('')
     try {
-      const status = await invoke<CredentialStatus>('clear_webdav_credentials')
-      setSavedSyncCredentials(status)
-      setSyncPassword('')
-      notifyAutoSyncSettingsChanged()
-      onMessage('自动同步已关闭，系统凭据存储中的应用密码已移除')
+      if (isCloudflare) {
+        const status = await invoke<CloudflareCredentialStatus>('clear_cloudflare_credentials')
+        setSavedCfCredentials(status)
+        setCfEndpoint('')
+        setCfToken('')
+        setCredentialReadError('')
+        setConnectionCheck(null)
+        notifyAutoSyncSettingsChanged()
+        onMessage('自动同步已关闭，系统凭据存储中的 Cloudflare Token 已移除')
+      } else {
+        const status = await invoke<CredentialStatus>('clear_webdav_credentials')
+        setSavedSyncCredentials(status)
+        setSyncAccount('')
+        setSyncPassword('')
+        setCredentialReadError('')
+        setConnectionCheck(null)
+        notifyAutoSyncSettingsChanged()
+        onMessage('自动同步已关闭，系统凭据存储中的应用密码已移除')
+      }
     } catch (error) { onMessage(error instanceof Error ? error.message : String(error)) }
-    finally { setCredentialBusy(false) }
+    finally { setCredentialAction(null) }
   }
 
   const updateAutoSyncPreferences = (patch: Partial<AutoSyncPreferences>) => {
@@ -316,188 +585,369 @@ export function SettingsInterface({ onMessage }: SettingsInterfaceProps) {
     } catch (error) { onMessage(error instanceof Error ? error.message : String(error)) }
   }
 
+  const updateTypography = async (patch: Partial<MemoTypographyPreferences>, reset = false) => {
+    const previous = typography
+    const next = reset ? getDefaultMemoTypographyPreferences() : { ...typography, ...patch }
+    setTypography(next)
+    try {
+      await saveMemoTypographyPreferences(next)
+      onMessage(reset ? '已恢复默认字体与字号' : '字体与字号已更新，仅作用于这台电脑')
+    } catch (error) {
+      setTypography(previous)
+      onMessage(error instanceof Error ? error.message : '字体与字号保存失败')
+    }
+  }
+
   return <div className="main-settings">
     <nav className="main-settings-nav" aria-label="设置分类">
+      <div className="main-settings-nav-title">偏好设置</div>
       {sections.map(({ id, label }) => <button key={id} type="button" className={`${activeSection === id ? 'is-selected' : ''} ${id === 'about' ? 'is-about' : ''}`}
-        onClick={() => showSection(id)}>{label}</button>)}
+        onClick={() => showSection(id)}>
+        <svg className="main-settings-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          {id === 'general' && <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></>}
+          {id === 'storage' && <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" /><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" /></>}
+          {id === 'sync' && <><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></>}
+          {id === 'github' && <><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" /><path d="M9 18c-4.51 2-5-2-7-2" /></>}
+          {id === 'about' && <><circle cx="12" cy="12" r="9" /><path d="M12 16v-4" /><path d="M12 8h.01" /></>}
+        </svg>
+        <span>{label}</span>
+      </button>)}
     </nav>
     <div className={`main-settings-content ${activeSection === 'about' ? 'is-about' : ''}`} ref={contentRef}>
-      <form className="main-settings-form" onSubmit={handleSave} hidden={activeSection === 'about'}>
-        <h1>设置</h1>
-        <section id="settings-general" className="main-settings-section">
-          <h2>启动</h2>
-          <div className="main-settings-row">
-            <span className="main-settings-row-copy"><span>登录时自动启动</span><small>登录后显示收起气泡，不抢占当前窗口</small></span>
-            <button type="button" className={`main-settings-switch ${autostartEnabled ? 'is-on' : ''}`}
-              role="switch" aria-label="登录时自动启动" aria-checked={autostartEnabled === true}
-              disabled={autostartEnabled === null || updatingAutostart} onClick={() => { void toggleAutostart() }}>
-              <span />
-            </button>
+      <form id="main-settings-form" className="main-settings-form" onSubmit={handleSave} hidden={activeSection === 'about'}>
+        <section id="settings-general" className="main-settings-section" hidden={activeSection !== 'general'}>
+          <div className="main-settings-section-header">
+            <h1>通用</h1>
+            <p className="main-settings-save-note">置顶、开机自启与字体排版立即生效；失焦行为与快捷键通过底部“保存常规设置”保存。</p>
           </div>
-          <h2>浮窗</h2>
-          <div className="main-settings-row">
-            <span>始终置顶</span>
-            <button type="button" className={`main-settings-switch ${isAlwaysOnTop ? 'is-on' : ''}`}
-              role="switch" aria-label="始终置顶" aria-checked={isAlwaysOnTop} onClick={() => { void toggleAlwaysOnTop() }}>
-              <span />
-            </button>
-          </div>
-          <label className="main-settings-row" htmlFor="settings-blur">
-            <span>失焦行为</span>
-            <span className="main-settings-select-wrap">
-              <select id="settings-blur" value={settings.blurBehavior ?? 'none'}
-                onChange={(event) => update({ blurBehavior: event.target.value as DesktopBlurBehavior })}>
-                <option value="none">保持展开</option>
-                <option value="collapse">收缩为悬浮气泡</option>
-                <option value="hide">隐藏到系统托盘</option>
-              </select>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 7 5 5 5-5" /></svg>
-            </span>
-          </label>
-        </section>
-
-        <section id="settings-storage" className="main-settings-section">
-          <h2>本地存储</h2>
-          <div className="main-settings-row">
-            <label htmlFor="settings-local-dir">Markdown 知识库目录</label>
-            <div className="main-settings-field-with-action">
-              <input id="settings-local-dir" value={settings.localMemosDir ?? ''} onChange={(event) => { update({ localMemosDir: event.target.value }); setInventory(null); setBackupPath('') }} />
-              <button type="button" onClick={() => { void invoke('open_memos_dir', { dir: settings.localMemosDir }).catch(() => onMessage('打开目录失败')) }}>打开目录</button>
+          <div className="main-settings-subgroup">
+            <h3>启动与桌面浮窗</h3>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy"><span>登录时自动启动</span><small>登录后显示收起气泡，不抢占当前窗口</small></span>
+              <button type="button" className={`main-settings-switch ${autostartEnabled ? 'is-on' : ''}`}
+                role="switch" aria-label="登录时自动启动" aria-checked={autostartEnabled === true}
+                disabled={autostartEnabled === null || updatingAutostart} onClick={() => { void toggleAutostart() }}>
+                <span />
+              </button>
             </div>
-          </div>
-          <div className="main-settings-row">
-            <span className="main-settings-row-copy"><span>数据盘点</span><small>包括列表记录、全部 Markdown 文件和照片原图</small></span>
-            <div className="main-settings-storage-actions">
-              <button type="button" disabled={storageBusy} onClick={() => { void inspectLocalData() }}>{inspecting ? '盘点中…' : '查看数量'}</button>
-              <button type="button" disabled={storageBusy} onClick={() => { void createBackup() }}>{backingUp ? '备份中…' : '创建本地备份'}</button>
-              <button type="button" disabled={storageBusy} onClick={() => { void verifyBackup() }}>{verifyingBackup ? '校验中…' : '校验最近备份'}</button>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy"><span>始终置顶</span><small>保持桌面速记浮窗位于其他窗口上方</small></span>
+              <button type="button" className={`main-settings-switch ${isAlwaysOnTop ? 'is-on' : ''}`}
+                role="switch" aria-label="始终置顶" aria-checked={isAlwaysOnTop} onClick={() => { void toggleAlwaysOnTop() }}>
+                <span />
+              </button>
             </div>
-          </div>
-          {inventory && <div className="main-settings-storage-summary" role="status">
-            <span>Memo 列表 {inventory.memoListCount} 条 · Markdown {inventory.markdownCount} 个（{formatBytes(inventory.markdownBytes)}）</span>
-            <span>Todo {inventory.todoCount} 条 · Plan {inventory.planCount} 条 · 标签 {inventory.tagCount} 个</span>
-            <span>照片 {inventory.photoCount} 张（{formatBytes(inventory.photoBytes)}）</span>
-            {inventory.missingMemoPaths.length > 0 && <strong>有 {inventory.missingMemoPaths.length} 条 Memo 没有对应 Markdown；正文仍会写入备份清单。</strong>}
-            {inventory.missingPhotoIds.length > 0 && <strong>有 {inventory.missingPhotoIds.length} 张关联照片在本机缺失，备份前需要检查。</strong>}
-          </div>}
-          {backupPath && <p className="main-settings-backup-path">本地备份：<code>{backupPath}</code></p>}
-          <p className="main-settings-backup-path" role="status">每周自动快照：{periodicBackup.status === 'created' || periodicBackup.status === 'current'
-            ? `本周已完成（${new Date(periodicBackup.createdAt!).toLocaleString('zh-CN')}）`
-            : periodicBackup.status === 'running' ? '检查中…'
-              : periodicBackup.status === 'error' ? `失败：${periodicBackup.error}`
-                : periodicBackup.status === 'notReady' ? '等待本地记录准备完成' : '等待检查'}
-            {(periodicBackup.status === 'error' || periodicBackup.status === 'notReady') && <button type="button" onClick={() => { void checkPeriodicBackup() }}>重新检查</button>}
-          </p>
-          <div className="main-settings-row">
-            <span className="main-settings-row-copy"><span>备份恢复</span><small>先演练，再把备份中的记录恢复为副本</small></span>
-            <div className="main-settings-storage-actions"><button type="button" disabled={storageBusy} onClick={() => { void loadBackups() }}>{restoreBusy ? '处理中…' : '选择本地备份'}</button></div>
-          </div>
-          {backups && <div className="main-settings-restore-panel">
-            {!backups.length ? <p>还没有已完成的本地备份。</p> : <>
-              <div className="main-settings-restore-selector">
-                <label className="sr-only" htmlFor="settings-backup-choice">选择要恢复的备份</label>
-                <select id="settings-backup-choice" value={selectedBackupId} disabled={storageBusy} onChange={(event) => { setSelectedBackupId(event.target.value); setBackupPreview(null); setRestoration(null); setActivation(null) }}>
-                  <option value="">选择要恢复的备份</option>
-                  {backups.map((backup) => <option key={backup.backupId} value={backup.backupId}>{backup.automatic ? backup.historical ? '历史自动快照 · ' : '自动快照 · ' : '手动备份 · '}{Number.isFinite(Date.parse(backup.createdAt)) ? new Date(backup.createdAt).toLocaleString('zh-CN') : backup.backupId} · Memo {backup.memoCount} / Todo {backup.todoCount} / Plan {backup.planCount}</option>)}
+            <label className="main-settings-row" htmlFor="settings-blur">
+              <span className="main-settings-row-copy"><span>失焦行为</span><small>点击浮窗外部区域时的窗口表现</small></span>
+              <span className="main-settings-select-wrap">
+                <select disabled={!savedSettings || saving} id="settings-blur" value={settings.blurBehavior ?? 'none'}
+                  onChange={(event) => update({ blurBehavior: event.target.value as DesktopBlurBehavior })}>
+                  <option value="none">保持展开</option>
+                  <option value="collapse">收缩为悬浮气泡</option>
+                  <option value="hide">隐藏到系统托盘</option>
                 </select>
-                <button type="button" disabled={storageBusy || !selectedBackupId} onClick={() => { void previewBackup() }}>校验并预览</button>
-              </div>
-              {backupPreview && <div className="main-settings-restore-preview" role="status">
-                <p>备份校验通过：Memo {backupPreview.snapshot.savedMemos.length} 条 · Todo {backupPreview.snapshot.todoItems.length} 条 · Plan {backupPreview.snapshot.planItems.length} 条 · 标签 {backupPreview.snapshot.planTags.length} 个 · 照片 {backupPreview.snapshot.photos.length} 张</p>
-                <p>记录会作为新副本加入，现有内容会保留。备份中的 Markdown 原文件另存到恢复目录。</p>
-                <div className="main-settings-storage-actions">
-                  <button type="button" disabled={storageBusy} onClick={() => { void runRestoration('drill') }}>运行恢复演练</button>
-                  <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']].length)} onClick={() => { setNewRestoreOperation(false); setConfirmingRestore(true) }}>{restoration?.imported ? '重新核对恢复' : '恢复为副本'}</button>
-                  {restoration?.imported && <button type="button" disabled={storageBusy} onClick={() => { setRestoreId(createRestorationId()); setNewRestoreOperation(true); setConfirmingRestore(true) }}>再次恢复为新副本</button>}
-                  <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']].length)} onClick={() => setConfirmingActivation(true)}>主日志损坏时启用此备份</button>
-                </div>
-              </div>}
-            </>}
-            {restoration && <p role="status">{restoration.alreadyImported ? '已核对上次恢复，未重复新增' : restoration.imported ? '恢复完成' : '演练通过'}：{restoration.memoCount + restoration.todoCount + restoration.planCount} 条事项、{restoration.tagCount} 个标签、{restoration.photoCount} 张照片。{restoration.detachedReferences > 0 && `备份中有 ${restoration.detachedReferences} 处关联对象已不存在，恢复副本已解除这些关联。`}{restoration.markdownFailures.length > 0 && '部分 Markdown 副本尚未写入，请检查目录后重新核对。'}<br />恢复目录：<code>{restoration.recoveryPath}</code></p>}
-            {activation && <p role="status">{activation.alreadyActivated ? '已核对已启用的恢复副本' : '已启用恢复副本'}。{activation.previousPath && <>原日志保留在 <code>{activation.previousPath}</code>。</>}{activation.markdownFailures.length > 0 && `有 ${activation.markdownFailures.length} 个 Markdown 副本未写入，请检查目录。`}<button className="main-settings-restore-reload" type="button" onClick={() => window.location.reload()}>重新载入界面</button></p>}
-          </div>}
-        </section>
-
-        <section id="settings-sync" className="main-settings-section">
-          <h2>坚果云同步</h2>
-          <p className="main-settings-sync-note">手动同步始终可用。在 macOS 或 Windows 上保存应用密码后，可在启动、联网和修改记录后自动同步。</p>
-          <label className="main-settings-row" htmlFor="settings-sync-account">
-            <span>坚果云账号</span>
-            <input id="settings-sync-account" type="email" autoComplete="off" value={syncAccount}
-              onChange={(event) => setSyncAccount(event.target.value)} placeholder="邮箱地址" />
-          </label>
-          <label className="main-settings-row" htmlFor="settings-sync-password">
-            <span>应用密码</span>
-            <input id="settings-sync-password" type="password" autoComplete="off" value={syncPassword}
-              onChange={(event) => setSyncPassword(event.target.value)} placeholder="坚果云第三方应用密码" />
-          </label>
-          <label className="main-settings-row" htmlFor="settings-sync-min-interval">
-            <span className="main-settings-row-copy"><span>同步最短间隔</span><small>修改记录、恢复联网或返回应用后</small></span>
-            <span className="main-settings-select-wrap">
-              <select id="settings-sync-min-interval" value={autoSyncPreferences.minIntervalSeconds}
-                onChange={(event) => updateAutoSyncPreferences({ minIntervalSeconds: Number(event.target.value) as AutoSyncPreferences['minIntervalSeconds'] })}>
-                <option value={30}>30 秒（当前默认）</option>
-                <option value={60}>1 分钟</option>
-                <option value={120}>2 分钟</option>
-                <option value={300}>5 分钟</option>
-              </select>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 7 5 5 5-5" /></svg>
-            </span>
-          </label>
-          <label className="main-settings-row" htmlFor="settings-sync-remote-interval">
-            <span className="main-settings-row-copy"><span>定期检查远端</span><small>无操作时检查其他设备的新记录</small></span>
-            <span className="main-settings-select-wrap">
-              <select id="settings-sync-remote-interval" value={autoSyncPreferences.remotePollMinutes}
-                onChange={(event) => updateAutoSyncPreferences({ remotePollMinutes: Number(event.target.value) as AutoSyncPreferences['remotePollMinutes'] })}>
-                <option value={5}>每 5 分钟（当前默认）</option>
-                <option value={10}>每 10 分钟</option>
-                <option value={30}>每 30 分钟</option>
-              </select>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 7 5 5 5-5" /></svg>
-            </span>
-          </label>
-          <p className="main-settings-sync-note">时间只在这台电脑生效；修改后会先检查一次。手动“同步一次”不受间隔限制。</p>
-          <div className="main-settings-sync-actions">
-            <button type="button" disabled={syncBusy || credentialBusy || !syncAccount.trim() || (!syncPassword && !(savedSyncCredentials?.configured && savedSyncCredentials.username === syncAccount.trim()))}
-              onClick={() => { void syncOnce() }}>{syncBusy ? '同步中…' : '同步一次'}</button>
-            <button type="button" disabled={syncBusy || credentialBusy || !syncAccount.trim() || !syncPassword}
-              onClick={() => { void saveSyncCredentials() }}>{credentialBusy ? '处理中…' : '保存密码并开启自动同步'}</button>
-            {savedSyncCredentials?.configured && <button type="button" className="is-muted" disabled={syncBusy || credentialBusy}
-              onClick={() => { void clearSyncCredentials() }}>关闭自动同步并移除密码</button>}
+                <ChevronIcon />
+              </span>
+            </label>
           </div>
-          <p className="main-settings-sync-result" role="status">{savedSyncCredentials?.configured
-            ? `自动同步已开启 · ${autoSyncStatus?.detail || '等待首次运行'}`
-            : '自动同步未开启；每次需要在两台电脑分别点击“同步一次”。'}</p>
-          {syncReport && <p className="main-settings-sync-result" role="status">
-            已上传 {syncReport.uploaded} 条，已拉取 {syncReport.imported} 条。
-            {syncReport.remaining > 0 ? `仍有 ${syncReport.remaining} 条待上传，稍后点击继续。` : '本轮远端事件已核对。'}
-            {syncReport.markdownFailures > 0 && `有 ${syncReport.markdownFailures} 个 Markdown 副本尚未写入。`}
-            {syncReport.conflicts > 0 && `发现 ${syncReport.conflicts} 条并发修改副本，内容已保留，需人工核对。`}
-          </p>}
+
+          <div className="main-settings-subgroup">
+            <h3>全局快捷键</h3>
+            <CaptureShortcutSettings ref={shortcutSettings} onMessage={onMessage} onDirtyChange={setShortcutsDirty} onBusyChange={setShortcutsBusy} />
+          </div>
+
+          <div className="main-settings-subgroup">
+            <h3>阅读与编辑</h3>
+            <label className="main-settings-row" htmlFor="settings-memo-font">
+              <span className="main-settings-row-copy"><span>Memo 字体</span><small>同时作用于主界面编辑与 Markdown 预览</small></span>
+              <span className="main-settings-select-wrap">
+                <select id="settings-memo-font" value={typography.fontFamily}
+                  onChange={(event) => { void updateTypography({ fontFamily: event.target.value as MemoFontFamily }) }}>
+                  <option value="system">系统无衬线（默认）</option>
+                  <option value="serif">衬线阅读体</option>
+                  <option value="mono">等宽代码体</option>
+                </select>
+                <ChevronIcon />
+              </span>
+            </label>
+            <div className="main-settings-row">
+              <label htmlFor="settings-memo-font-size">Memo 字号</label>
+              <div className="main-settings-field-with-action">
+                <span className="main-settings-select-wrap">
+                  <select id="settings-memo-font-size" value={typography.fontSize}
+                    onChange={(event) => { void updateTypography({ fontSize: Number(event.target.value) as MemoFontSize }) }}>
+                    {MEMO_FONT_SIZES.map((size) => (
+                      <option key={size} value={size}>{size === 17 ? '17px（默认）' : `${size}px`}</option>
+                    ))}
+                  </select>
+                  <ChevronIcon />
+                </span>
+                <button type="button" disabled={typography.fontFamily === 'system' && typography.fontSize === 17}
+                  onClick={() => { void updateTypography({}, true) }}>恢复默认字体与字号</button>
+              </div>
+            </div>
+          </div>
         </section>
 
-        <section id="settings-github" className="main-settings-section">
-          <h2>GitHub</h2>
-          <label className="main-settings-row" htmlFor="settings-token"><span>Token</span>
-            <input id="settings-token" type="password" autoComplete="off" value={settings.token} onChange={(event) => update({ token: event.target.value })} />
-          </label>
-          <label className="main-settings-row" htmlFor="settings-owner"><span>仓库拥有者</span>
-            <input id="settings-owner" value={settings.owner} onChange={(event) => update({ owner: event.target.value })} />
-          </label>
-          <label className="main-settings-row" htmlFor="settings-repo"><span>仓库名称</span>
-            <input id="settings-repo" value={settings.repo} onChange={(event) => update({ repo: event.target.value })} />
-          </label>
-          <label className="main-settings-row" htmlFor="settings-branch"><span>分支</span>
-            <input id="settings-branch" value={settings.branch} onChange={(event) => update({ branch: event.target.value })} />
-          </label>
-          <label className="main-settings-row" htmlFor="settings-path"><span>目录路径</span>
-            <input id="settings-path" value={settings.memosPath} onChange={(event) => update({ memosPath: event.target.value })} />
-          </label>
+        <section id="settings-storage" className="main-settings-section" hidden={activeSection !== 'storage'}>
+          <div className="main-settings-section-header">
+            <h2>本地存储</h2>
+            <p className="main-settings-save-note">管理本地 Markdown 知识库目录、每周自动快照、备份恢复与外部转移。</p>
+          </div>
+          <div className="main-settings-subgroup">
+            <h3>知识库与常规盘点</h3>
+            <div className="main-settings-row">
+              <label htmlFor="settings-local-dir">Markdown 知识库目录</label>
+              <div className="main-settings-field-with-action">
+                <input disabled={!savedSettings || saving || storageBusy} id="settings-local-dir" value={settings.localMemosDir ?? ''} onChange={(event) => { update({ localMemosDir: event.target.value }); setInventory(null); setBackupPath('') }} />
+                <button type="button" onClick={() => { void invoke('open_memos_dir', { dir: settings.localMemosDir }).catch(() => onMessage('打开目录失败')) }}>打开目录</button>
+              </div>
+            </div>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy"><span>数据盘点与备份</span><small>包括列表记录、全部 Markdown 文件和照片原图</small></span>
+              <div className="main-settings-storage-actions">
+                <button type="button" disabled={storageBusy} onClick={() => { void inspectLocalData() }}>{inspecting ? '盘点中…' : '查看数量'}</button>
+                <button type="button" disabled={storageBusy} onClick={() => { void createBackup() }}>{backingUp ? '备份中…' : '创建本地备份'}</button>
+                <button type="button" disabled={storageBusy} onClick={() => { void verifyBackup() }}>{verifyingBackup ? '校验中…' : '校验最近备份'}</button>
+              </div>
+            </div>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy">
+                <label htmlFor="settings-export-memos-dir">导出全部 Memo</label>
+                <small>按「文件夹/子文件夹/标题.md」结构导出，不改动内部记录与同步日志</small>
+              </span>
+              <div className="main-settings-field-with-action">
+                {usesNativeRecordStore() && (
+                  <input
+                    id="settings-export-memos-dir"
+                    aria-label="全部 Memo 导出目录"
+                    placeholder="目标目录完整路径，如 /Users/.../Desktop"
+                    disabled={storageBusy}
+                    value={exportMemosDir}
+                    onChange={(event) => { setExportMemosDir(event.target.value); setExportedMemosResult(null) }}
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={storageBusy || (usesNativeRecordStore() && !exportMemosDir.trim())}
+                  onClick={() => { void exportAllMemos() }}
+                >
+                  {exportingMemos ? '导出中…' : '导出全部 Memo'}
+                </button>
+              </div>
+            </div>
+            <div className="main-settings-card-footer">
+              {exportedMemosResult && (
+                <p className="main-settings-backup-path" role="status">
+                  已导出 {exportedMemosResult.count} 篇 Memo：<code>{exportedMemosResult.path}</code>{' '}
+                  <button
+                    type="button"
+                    onClick={() => { void invoke('open_memos_dir', { dir: exportedMemosResult.path }).catch(() => onMessage('打开目录失败')) }}
+                  >
+                    打开目录
+                  </button>
+                </p>
+              )}
+              {inventory && <div className="main-settings-storage-summary" role="status">
+                <span>Memo 列表 {inventory.memoListCount} 条 · Markdown {inventory.markdownCount} 个（{formatBytes(inventory.markdownBytes)}）</span>
+                <span>Todo {inventory.todoCount} 条 · Plan {inventory.planCount} 条 · 标签 {inventory.tagCount} 个</span>
+                <span>照片 {inventory.photoCount} 张（{formatBytes(inventory.photoBytes)}）</span>
+                {inventory.missingMemoPaths.length > 0 && <strong>有 {inventory.missingMemoPaths.length} 条 Memo 没有对应 Markdown；正文仍会写入备份清单。</strong>}
+                {inventory.missingPhotoIds.length > 0 && <strong>有 {inventory.missingPhotoIds.length} 张关联照片在本机缺失，备份前需要检查。</strong>}
+              </div>}
+              {backupPath && <p className="main-settings-backup-path">本地备份：<code>{backupPath}</code></p>}
+              <p className="main-settings-backup-path" role="status">每周自动快照：{periodicBackup.status === 'created' || periodicBackup.status === 'current'
+                ? `本周已完成（${new Date(periodicBackup.createdAt!).toLocaleString('zh-CN')}）`
+                : periodicBackup.status === 'running' ? '检查中…'
+                  : periodicBackup.status === 'error' ? `失败：${periodicBackup.error}`
+                    : periodicBackup.status === 'notReady' ? '等待本地记录准备完成' : '等待检查'}
+                {(periodicBackup.status === 'error' || periodicBackup.status === 'notReady') && <button type="button" onClick={() => { void checkPeriodicBackup() }}>重新检查</button>}
+              </p>
+            </div>
+          </div>
+
+          <div className="main-settings-subgroup">
+            <h3>数据恢复与紧急接管</h3>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy"><span>备份恢复</span><small>先演练，再把备份中的记录恢复为副本；主日志损坏时可切换</small></span>
+              <div className="main-settings-storage-actions"><button type="button" disabled={storageBusy} onClick={() => { void loadBackups() }}>{restoreBusy ? '处理中…' : '选择本地备份'}</button></div>
+            </div>
+            {backups && <div className="main-settings-restore-panel">
+              {!backups.length ? <p>还没有已完成的本地备份。</p> : <>
+                <div className="main-settings-restore-selector">
+                  <label className="sr-only" htmlFor="settings-backup-choice">选择要恢复的备份</label>
+                  <span className="main-settings-select-wrap main-settings-backup-select-wrap">
+                    <select id="settings-backup-choice" value={selectedBackupId} disabled={storageBusy} onChange={(event) => { setSelectedBackupId(event.target.value); setBackupPreview(null); setRestoration(null); setActivation(null) }}>
+                      <option value="">选择要恢复的备份</option>
+                      {backups.map((backup) => <option key={backup.backupId} value={backup.backupId}>{backup.automatic ? backup.historical ? '历史自动快照 · ' : '自动快照 · ' : '手动备份 · '}{Number.isFinite(Date.parse(backup.createdAt)) ? new Date(backup.createdAt).toLocaleString('zh-CN') : backup.backupId} · Memo {backup.memoCount} / Todo {backup.todoCount} / Plan {backup.planCount}</option>)}
+                    </select>
+                    <ChevronIcon />
+                  </span>
+                  <button type="button" disabled={storageBusy || !selectedBackupId} onClick={() => { void previewBackup() }}>校验并预览</button>
+                </div>
+                {backupPreview && <div className="main-settings-restore-preview" role="status">
+                  <p>备份校验通过：Memo {backupPreview.snapshot.savedMemos.length} 条 · Todo {backupPreview.snapshot.todoItems.length} 条 · Plan {backupPreview.snapshot.planItems.length} 条 · 标签 {backupPreview.snapshot.planTags.length} 个 · 照片 {backupPreview.snapshot.photos.length} 张</p>
+                  <p>记录会作为新副本加入，现有内容会保留。备份中的 Markdown 原文件另存到恢复目录。</p>
+                  <div className="main-settings-storage-actions">
+                    <button type="button" disabled={storageBusy} onClick={() => { void runRestoration('drill') }}>运行恢复演练</button>
+                    <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']].length)} onClick={() => { setNewRestoreOperation(false); setConfirmingRestore(true) }}>{restoration?.imported ? '重新核对恢复' : '恢复为副本'}</button>
+                    {restoration?.imported && <button type="button" disabled={storageBusy} onClick={() => { setRestoreId(createRestorationId()); setNewRestoreOperation(true); setConfirmingRestore(true) }}>再次恢复为新副本</button>}
+                    <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']].length)} onClick={() => setConfirmingActivation(true)}>主日志损坏时启用此备份</button>
+                  </div>
+                </div>}
+              </>}
+              {restoration && <p role="status">{restoration.alreadyImported ? '已核对上次恢复，未重复新增' : restoration.imported ? '恢复完成' : '演练通过'}：{restoration.memoCount + restoration.todoCount + restoration.planCount} 条事项、{restoration.tagCount} 个标签、{restoration.photoCount} 张照片。{restoration.detachedReferences > 0 && `备份中有 ${restoration.detachedReferences} 处关联对象已不存在，恢复副本已解除这些关联。`}{restoration.markdownFailures.length > 0 && '部分 Markdown 副本尚未写入，请检查目录后重新核对。'}<br />恢复目录：<code>{restoration.recoveryPath}</code></p>}
+              {activation && <p role="status">{activation.alreadyActivated ? '已核对已启用的恢复副本' : '已启用恢复副本'}。{activation.previousPath && <>原日志保留在 <code>{activation.previousPath}</code>。</>}{activation.markdownFailures.length > 0 && `有 ${activation.markdownFailures.length} 个 Markdown 副本未写入，请检查目录。`}<button className="main-settings-restore-reload" type="button" onClick={() => window.location.reload()}>重新载入界面</button></p>}
+            </div>}
+          </div>
+
+          <div className="main-settings-subgroup">
+            <h3>外部目录备份转移</h3>
+            <BackupTransferSettings dir={settings.localMemosDir} disabled={saving || shortcutsBusy || inspecting || backingUp || verifyingBackup || restoreBusy || syncActionsBusy}
+              onBusyChange={setTransferBusy} onMessage={onMessage} onImported={(id) => {
+                void listLocalBackups().then(setBackups).catch(() => onMessage('备份列表刷新失败，请重试'))
+                setSelectedBackupId(id); setBackupPreview(null); setRestoration(null); setActivation(null)
+              }} />
+          </div>
         </section>
 
-        <div className="main-settings-footer"><button type="submit" disabled={saving}>{saving ? '保存中…' : '保存设置'}</button></div>
+        <section id="settings-sync" className="main-settings-section" hidden={activeSection !== 'sync'}>
+          <div className="main-settings-section-header">
+            <h2>{isCloudflare ? 'Cloudflare D1 同步' : '坚果云同步'}</h2>
+            <p className="main-settings-sync-note">{isCloudflare
+              ? 'Worker 地址和同步 Token 先保存到本机系统安全存储，连接验证单独执行。记录与照片均通过 D1 SQL 同步，网络异常不会清除已保存凭据。'
+              : '账号和密码先保存到本机系统安全存储，连接验证单独执行。保存后自动同步会使用这些凭据，网络异常不会清除已保存的账号和密码。'}</p>
+          </div>
+          <div className="main-settings-subgroup">
+            <h3>同步服务与凭据</h3>
+            <label className="main-settings-row" htmlFor="settings-sync-provider">
+              <span className="main-settings-row-copy"><span>同步方式</span><small>可在 Cloudflare D1 (SQL) 与坚果云 WebDAV 间切换，两种凭据互不覆盖</small></span>
+              <span className="main-settings-select-wrap">
+                <select id="settings-sync-provider" value={syncProvider} disabled={syncActionsBusy}
+                  onChange={(event) => switchSyncProvider(event.target.value as SyncProvider)}>
+                  <option value="webdav">坚果云 WebDAV</option>
+                  <option value="cloudflare">Cloudflare D1 (SQL)</option>
+                </select>
+                <ChevronIcon />
+              </span>
+            </label>
+            {isCloudflare ? <>
+              <label className="main-settings-row" htmlFor="settings-cf-endpoint">
+                <span>Worker 地址</span>
+                <input id="settings-cf-endpoint" type="url" autoComplete="off" value={cfEndpoint} disabled={syncActionsBusy}
+                  onChange={(event) => { setCfEndpoint(event.target.value); setCredentialSaveError(''); setConnectionCheck(null) }} placeholder="https://memos-sync.your-subdomain.workers.dev" />
+              </label>
+              <label className="main-settings-row" htmlFor="settings-cf-token">
+                <span>同步 Token</span>
+                <input id="settings-cf-token" type="password" autoComplete="off" value={cfToken} disabled={syncActionsBusy}
+                  onChange={(event) => { setCfToken(event.target.value); setCredentialSaveError(''); setConnectionCheck(null) }} placeholder={savedCfCredentials?.configured ? '已保存；输入新 Token 以替换' : 'Worker SYNC_TOKEN'} />
+              </label>
+            </> : <>
+              <label className="main-settings-row" htmlFor="settings-sync-account">
+                <span>坚果云账号</span>
+                <input id="settings-sync-account" type="email" autoComplete="off" value={syncAccount} disabled={syncActionsBusy}
+                  onChange={(event) => { setSyncAccount(event.target.value); setCredentialSaveError(''); setConnectionCheck(null) }} placeholder="邮箱地址" />
+              </label>
+              <label className="main-settings-row" htmlFor="settings-sync-password">
+                <span>应用密码</span>
+                <input id="settings-sync-password" type="password" autoComplete="off" value={syncPassword} disabled={syncActionsBusy}
+                  onChange={(event) => { setSyncPassword(event.target.value); setCredentialSaveError(''); setConnectionCheck(null) }} placeholder={savedSyncCredentials?.configured ? '已保存；输入新密码以替换' : '坚果云第三方应用密码'} />
+              </label>
+            </>}
+            <div className="main-settings-card-footer">
+              <div className="main-settings-sync-actions">
+                <button type="button" disabled={syncActionsBusy || !activeIdentifier || !activeSecret}
+                  onClick={() => { void saveSyncCredentials() }}>{credentialAction === 'save' ? '保存中…' : isCloudflare ? '保存 Worker 和 Token' : '保存账号和密码'}</button>
+                <button type="button" disabled={syncActionsBusy || !canUseSyncCredentials}
+                  onClick={() => { void verifySyncCredentials() }}>{verifyingCredentials ? '验证中…' : '验证连接'}</button>
+                <button type="button" disabled={syncActionsBusy || !canUseSyncCredentials}
+                  onClick={() => { void syncOnce() }}>{syncBusy ? '同步中…' : '同步一次'}</button>
+                {activeSavedCredentials?.configured && <button type="button" className="is-muted" disabled={syncActionsBusy}
+                  onClick={() => { void clearSyncCredentials() }}>{credentialAction === 'clear' ? '移除中…' : isCloudflare ? '关闭自动同步并移除 Token' : '关闭自动同步并移除密码'}</button>}
+              </div>
+              <div className="main-settings-sync-status-box">
+                <p className="main-settings-sync-result" role="status" aria-label={isCloudflare ? 'Cloudflare 凭据保存状态' : '坚果云凭据保存状态'}>凭据保存：{credentialSaveDetail}</p>
+                <p className="main-settings-sync-result" role="status" aria-label={isCloudflare ? 'Cloudflare 连接验证状态' : '坚果云连接验证状态'}>连接验证：{verifyingCredentials ? '正在验证…' : connectionCheck ? connectionCheck.state === 'ok' ? '验证通过' : `验证失败 · ${connectionCheck.detail}` : '尚未验证'}</p>
+                <p className="main-settings-sync-result" role="status">{activeSavedCredentials?.configured
+                  ? `自动同步：已开启 · ${autoSyncStatus?.state === 'off' ? '等待首次运行' : autoSyncStatus?.detail || '等待首次运行'}`
+                  : `自动同步：未开启；保存${secretLabel}后启用，也可手动“同步一次”。`}</p>
+                {syncReport && <p className="main-settings-sync-result is-report" role="status">
+                  {!syncReport.uploaded && !syncReport.imported && !syncReport.remaining
+                    ? '云端已是最新，无新增变更。'
+                    : `已上传 ${syncReport.uploaded} 条，已拉取 ${syncReport.imported} 条。`}
+                  {syncReport.remaining > 0 ? `仍有 ${syncReport.remaining} 条待上传，稍后点击继续。` : '本轮远端事件已核对。'}
+                  {syncReport.markdownFailures > 0 && `有 ${syncReport.markdownFailures} 个 Markdown 副本尚未写入。`}
+                  {syncReport.conflicts > 0 && `发现 ${syncReport.conflicts} 条并发修改副本，内容已保留，需人工核对。`}
+                </p>}
+              </div>
+            </div>
+          </div>
+
+          <div className="main-settings-subgroup">
+            <h3>自动同步策略</h3>
+            <label className="main-settings-row" htmlFor="settings-sync-min-interval">
+              <span className="main-settings-row-copy"><span>同步最短间隔</span><small>修改记录、恢复联网或返回应用后</small></span>
+              <span className="main-settings-select-wrap">
+                <select id="settings-sync-min-interval" value={autoSyncPreferences.minIntervalSeconds}
+                  onChange={(event) => updateAutoSyncPreferences({ minIntervalSeconds: Number(event.target.value) as AutoSyncPreferences['minIntervalSeconds'] })}>
+                  <option value={30}>30 秒（当前默认）</option>
+                  <option value={60}>1 分钟</option>
+                  <option value={120}>2 分钟</option>
+                  <option value={300}>5 分钟</option>
+                </select>
+                <ChevronIcon />
+              </span>
+            </label>
+            <label className="main-settings-row" htmlFor="settings-sync-remote-interval">
+              <span className="main-settings-row-copy"><span>定期检查远端</span><small>无操作时检查其他设备的新记录</small></span>
+              <span className="main-settings-select-wrap">
+                <select id="settings-sync-remote-interval" value={autoSyncPreferences.remotePollMinutes}
+                  onChange={(event) => updateAutoSyncPreferences({ remotePollMinutes: Number(event.target.value) as AutoSyncPreferences['remotePollMinutes'] })}>
+                  <option value={5}>每 5 分钟（当前默认）</option>
+                  <option value={10}>每 10 分钟</option>
+                  <option value={30}>每 30 分钟</option>
+                </select>
+                <ChevronIcon />
+              </span>
+            </label>
+            <div className="main-settings-card-footer">
+              <p className="main-settings-sync-note">时间只在这台电脑生效；修改后会先检查一次。手动“同步一次”不受间隔限制。</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="settings-github" className="main-settings-section" hidden={activeSection !== 'github'}>
+          <div className="main-settings-section-header">
+            <h2>GitHub</h2>
+            <p className="main-settings-save-note">配置用于归档与推送的 GitHub 仓库信息，修改后通过底部“保存常规设置”保存。</p>
+          </div>
+          <div className="main-settings-subgroup">
+            <h3>仓库与凭据</h3>
+            <label className="main-settings-row" htmlFor="settings-token">
+              <span className="main-settings-row-copy"><span>Personal Access Token</span><small>需具备目标仓库的读写权限</small></span>
+              <input disabled={!savedSettings || saving} id="settings-token" type="password" autoComplete="off" placeholder="ghp_..." value={settings.token} onChange={(event) => update({ token: event.target.value })} />
+            </label>
+            <label className="main-settings-row" htmlFor="settings-owner"><span>仓库拥有者</span>
+              <input disabled={!savedSettings || saving} id="settings-owner" placeholder="例如 octocat" value={settings.owner} onChange={(event) => update({ owner: event.target.value })} />
+            </label>
+            <label className="main-settings-row" htmlFor="settings-repo"><span>仓库名称</span>
+              <input disabled={!savedSettings || saving} id="settings-repo" placeholder="例如 memos-notes" value={settings.repo} onChange={(event) => update({ repo: event.target.value })} />
+            </label>
+            <label className="main-settings-row" htmlFor="settings-branch"><span>分支</span>
+              <input disabled={!savedSettings || saving} id="settings-branch" placeholder="main" value={settings.branch} onChange={(event) => update({ branch: event.target.value })} />
+            </label>
+            <label className="main-settings-row" htmlFor="settings-path"><span>目录路径</span>
+              <input disabled={!savedSettings || saving} id="settings-path" placeholder="memos" value={settings.memosPath} onChange={(event) => update({ memosPath: event.target.value })} />
+            </label>
+          </div>
+        </section>
+
       </form>
-      {activeSection === 'about' && <AboutPanel />}
+      {activeSection === 'about' && <AboutPanel onMessage={onMessage} onBusyChange={onBusyChange} />}
+    </div>
+    <div className="main-settings-footer" hidden={activeSection === 'about'}>
+      <span role="status">{!savedSettings ? '常规设置尚未就绪' : saving || shortcutsBusy ? '正在保存常规设置…' : saveError && generalDirty ? '常规设置保存失败，修改仍保留，请重试' : generalDirty ? '常规设置有未保存的修改' : '常规设置已保存'}{credentialsDirty && '；坚果云凭据有未保存的修改，请在上方单独保存'}</span>
+      <button type="submit" form="main-settings-form" disabled={!generalDirty || saving || shortcutsBusy || storageBusy || syncActionsBusy}>{saving || shortcutsBusy ? '保存中…' : '保存常规设置'}</button>
     </div>
     {confirmingRestore && <DeleteConfirmation message={newRestoreOperation ? '再恢复一份新的副本？' : '恢复这份备份？'} detail={newRestoreOperation ? '将另建一批恢复副本。当前记录及此前恢复的副本会保留。' : '备份中的记录将作为新副本加入，现有内容会保留；相关标签、照片和 Todo 关联一起恢复。'} confirmLabel={newRestoreOperation ? '创建新副本' : '恢复为副本'} destructive={false} busy={restoreBusy} onCancel={() => { setConfirmingRestore(false); setNewRestoreOperation(false) }} onConfirm={() => { void runRestoration('import') }} />}
     {confirmingActivation && <DeleteConfirmation message="启用这份备份的恢复副本？" detail="仅在当前记录日志损坏时启用。应用会先校验备份，再切换记录和照片目录；原日志完整保留。" confirmLabel="校验并启用" destructive={false} busy={restoreBusy} onCancel={() => setConfirmingActivation(false)} onConfirm={() => { void activateRecovery() }} />}

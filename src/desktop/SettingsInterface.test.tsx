@@ -1,6 +1,8 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { invoke } from '@tauri-apps/api/core'
+import * as settingsModule from '../shared/settings'
 import { SettingsInterface } from './SettingsInterface'
 // @ts-expect-error React test environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -14,6 +16,7 @@ const button = (label: string) => [...container.querySelectorAll<HTMLButtonEleme
 const now='2026-09-30T00:00:00Z'
 beforeEach(async () => {
   vi.clearAllMocks(); localStorage.clear()
+  vi.mocked(invoke).mockReset().mockImplementation(async (command) => command === 'get_webdav_credential_status' ? { configured: false, username: null } : false as never)
   mocks.list.mockResolvedValue([{ backupId: 'backup-1', createdAt: now, memoCount: 1, todoCount: 0, planCount: 0, tagCount: 0, photoCount: 0, photoBytes: 0, markdownCount: 1 }])
   mocks.preview.mockResolvedValue({ backupId: 'backup-1', sourceChecksum: 'e71fa2190541574b', snapshot: { savedMemos: [{ id: 'one' }], todoItems: [], planItems: [], planTags: [], photos: [] } })
   mocks.restore.mockResolvedValue({ imported: true, memoCount: 1, todoCount: 0, planCount: 0, tagCount: 0, photoCount: 0, markdownCount: 1, detachedReferences: 0, recoveryPath: '/app/restores/r', markdownFailures: [] })
@@ -97,5 +100,259 @@ describe('automatic sync timing settings', () => {
     await act(async () => { remote.value = '10'; remote.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(JSON.parse(localStorage.getItem('memos_webdav_auto_sync_preferences')!)).toEqual({ minIntervalSeconds: 120, remotePollMinutes: 10 })
     expect(mocks.message).toHaveBeenCalledWith('自动同步时间已保存，仅作用于这台电脑')
+  })
+})
+
+
+describe('settings save state', () => {
+  const blur = () => container.querySelector<HTMLSelectElement>('#settings-blur')!
+  const changeBlur = async (value: string) => act(async () => {
+    blur().value = value; blur().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  it('tracks unsaved changes, preserves them on save failure and clears them after retry', async () => {
+    const save = vi.spyOn(settingsModule, 'saveSettings').mockRejectedValueOnce(new Error('write failed')).mockResolvedValueOnce(undefined)
+    expect(button('保存常规设置').disabled).toBe(true)
+    await changeBlur('collapse')
+    expect(container.textContent).toContain('有未保存的修改')
+    expect(button('保存常规设置').disabled).toBe(false)
+    await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    expect(container.textContent).toContain('保存失败，修改仍保留')
+    expect(blur().value).toBe('collapse')
+    await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(button('保存常规设置').disabled).toBe(true)
+    expect(container.textContent).toContain('常规设置已保存')
+    save.mockRestore()
+  })
+  it('clears dirty state when reverting a field and keeps immediate options independent', async () => {
+    await changeBlur('hide')
+    expect(button('保存常规设置').disabled).toBe(false)
+    await changeBlur('none')
+    expect(button('保存常规设置').disabled).toBe(true)
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="始终置顶"]')!.click())
+    expect(button('保存常规设置').disabled).toBe(true)
+  })
+})
+
+describe('independent WebDAV credential saving and validation', () => {
+  const saved = { configured: true, username: 'a@example.com' }
+  const savedState = () => container.querySelector('[aria-label="坚果云凭据保存状态"]')!.textContent!
+  const validationState = () => container.querySelector('[aria-label="坚果云连接验证状态"]')!.textContent!
+  const input = (id: string) => container.querySelector<HTMLInputElement>(id)!
+  async function typeInto(id: string, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(id), value)
+      input(id).dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  async function enterCredentials() {
+    await typeInto('#settings-sync-account', saved.username)
+    await typeInto('#settings-sync-password', 'test-app-password')
+  }
+
+  it('saves offline without reading records or validating, then retains saved status after a 503', async () => {
+    const records = vi.spyOn(settingsModule, 'getSavedMemos').mockRejectedValue(new Error('local journal unavailable'))
+    const dirty = vi.fn()
+    await act(async () => root.render(<SettingsInterface onMessage={mocks.message} onDirtyChange={dirty} />))
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'save_webdav_credentials') return saved as never
+      if (command === 'verify_webdav_credentials') throw new Error('坚果云服务暂时不可用（HTTP 503）')
+      return false as never
+    })
+    try {
+      await enterCredentials()
+      expect(savedState()).toContain('有未保存的修改')
+      expect(dirty).toHaveBeenLastCalledWith(true)
+      expect(button('保存常规设置').disabled).toBe(true)
+      expect(container.querySelector('.main-settings-footer')!.textContent).toContain('坚果云凭据有未保存的修改')
+      await act(async () => button('保存账号和密码').click())
+      expect(invoke).toHaveBeenCalledWith('save_webdav_credentials', { username: saved.username, appPassword: 'test-app-password' })
+      expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'verify_webdav_credentials')).toBe(false)
+      expect(records).not.toHaveBeenCalled()
+      expect(savedState()).toContain('已保存到本机系统安全存储')
+      expect(validationState()).toContain('尚未验证')
+      expect(input('#settings-sync-password').value).toBe('')
+      expect(dirty).toHaveBeenLastCalledWith(false)
+      expect(JSON.stringify({ ...localStorage })).not.toContain('test-app-password')
+
+      await act(async () => button('验证连接').click())
+      expect(invoke).toHaveBeenCalledWith('verify_webdav_credentials', {})
+      expect(validationState()).toContain('HTTP 503')
+      expect(savedState()).toContain('已保存到本机系统安全存储')
+      expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'save_webdav_credentials')).toHaveLength(1)
+      expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'clear_webdav_credentials')).toBe(false)
+      expect(mocks.message).toHaveBeenLastCalledWith(expect.stringContaining('已保存的账号和密码仍保留'))
+    } finally { records.mockRestore() }
+  })
+
+  it('preserves entered credentials and reports a secure storage failure instead of claiming they were saved', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('钥匙串访问失败'))
+    await enterCredentials()
+    await act(async () => button('保存账号和密码').click())
+    expect(savedState()).toContain('保存失败：钥匙串访问失败')
+    expect(savedState()).not.toContain('已保存到本机系统安全存储')
+    expect(input('#settings-sync-password').value).toBe('test-app-password')
+    expect(button('保存账号和密码').disabled).toBe(false)
+    expect(validationState()).toContain('尚未验证')
+  })
+
+  it('loads saved status on reopening and verifies using the keychain without restoring a password into the input', async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => command === 'get_webdav_credential_status' ? saved as never : false as never)
+    await act(async () => root.render(<SettingsInterface key="reopened" onMessage={mocks.message} />))
+    expect(input('#settings-sync-account').value).toBe(saved.username)
+    expect(input('#settings-sync-password').value).toBe('')
+    expect(input('#settings-sync-password').placeholder).toContain('已保存')
+    expect(savedState()).toContain('已保存到本机系统安全存储')
+    expect(button('验证连接').disabled).toBe(false)
+    await act(async () => button('验证连接').click())
+    expect(invoke).toHaveBeenCalledWith('verify_webdav_credentials', {})
+    expect(validationState()).toContain('验证通过')
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'save_webdav_credentials')).toBe(false)
+  })
+
+  it('validates unsaved input separately and locks conflicting actions until the request completes', async () => {
+    let complete!: () => void
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'verify_webdav_credentials') await new Promise<void>((resolve) => { complete = resolve })
+      return undefined as never
+    })
+    await enterCredentials()
+    await act(async () => button('验证连接').click())
+    expect(invoke).toHaveBeenCalledWith('verify_webdav_credentials', { username: saved.username, appPassword: 'test-app-password' })
+    expect(validationState()).toContain('正在验证')
+    expect(input('#settings-sync-password').disabled).toBe(true)
+    expect(button('保存账号和密码').disabled).toBe(true)
+    expect(button('同步一次').disabled).toBe(true)
+    await act(async () => complete())
+    expect(validationState()).toContain('验证通过')
+    expect(savedState()).toContain('有未保存的修改')
+    expect(input('#settings-sync-password').value).toBe('test-app-password')
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'save_webdav_credentials')).toBe(false)
+  })
+
+  it('keeps credential drafts separate when ordinary settings are saved', async () => {
+    const save = vi.spyOn(settingsModule, 'saveSettings').mockResolvedValue(undefined)
+    try {
+      await enterCredentials()
+      const blur = container.querySelector<HTMLSelectElement>('#settings-blur')!
+      await act(async () => { blur.value = 'collapse'; blur.dispatchEvent(new Event('change', { bubbles: true })) })
+      expect(button('保存常规设置').disabled).toBe(false)
+      await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(savedState()).toContain('有未保存的修改')
+      expect(button('保存常规设置').disabled).toBe(true)
+      expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'save_webdav_credentials')).toBe(false)
+    } finally { save.mockRestore() }
+  })
+
+  it('shows removal separately from saving and clears both local credential and validation status', async () => {
+    let complete!: () => void
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'get_webdav_credential_status') return saved as never
+      if (command === 'clear_webdav_credentials') {
+        await new Promise<void>((resolve) => { complete = resolve })
+        return { configured: false, username: null } as never
+      }
+      return undefined as never
+    })
+    await act(async () => root.render(<SettingsInterface key="saved-removal" onMessage={mocks.message} />))
+    await act(async () => button('验证连接').click())
+    expect(validationState()).toContain('验证通过')
+    await act(async () => button('关闭自动同步并移除密码').click())
+    expect(savedState()).toContain('正在移除')
+    expect(button('保存账号和密码').disabled).toBe(true)
+    await act(async () => complete())
+    expect(savedState()).toContain('尚未保存')
+    expect(validationState()).toContain('尚未验证')
+    expect(input('#settings-sync-account').value).toBe('')
+  })
+})
+
+describe('memo typography settings', () => {
+  it('saves font family and font size immediately and restores defaults', async () => {
+    const fontSelect = container.querySelector<HTMLSelectElement>('#settings-memo-font')!
+    const sizeSelect = container.querySelector<HTMLSelectElement>('#settings-memo-font-size')!
+    const resetBtn = button('恢复默认字体与字号')
+    expect(fontSelect.value).toBe('system')
+    expect(sizeSelect.value).toBe('17')
+    expect(resetBtn.disabled).toBe(true)
+
+    await act(async () => {
+      fontSelect.value = 'serif'
+      fontSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => {
+      sizeSelect.value = '18'
+      sizeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(JSON.parse(localStorage.getItem('memos_typography_preferences')!)).toEqual({
+      fontFamily: 'serif',
+      fontSize: 18,
+    })
+    expect(resetBtn.disabled).toBe(false)
+
+    await act(async () => resetBtn.click())
+    expect(fontSelect.value).toBe('system')
+    expect(sizeSelect.value).toBe('17')
+    expect(JSON.parse(localStorage.getItem('memos_typography_preferences')!)).toEqual({
+      fontFamily: 'system',
+      fontSize: 17,
+    })
+    expect(mocks.message).toHaveBeenCalledWith('已恢复默认字体与字号')
+  })
+
+  it('checks local update info and triggers install in the About section', async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'check_local_update') {
+        return {
+          supported: true,
+          currentVersion: '0.1.0',
+          workspaceVersion: '0.2.3',
+          builtVersion: '0.2.3',
+          installedVersion: '0.1.0',
+          projectDir: '/tmp/memos-extension',
+          targetAppPath: '/Applications/Memos Desktop.app',
+          canBuild: true,
+        } as never
+      }
+      if (command === 'install_local_update') {
+        return {
+          installedVersion: '0.2.3',
+          targetAppPath: '/Applications/Memos Desktop.app',
+          relaunching: true,
+        } as never
+      }
+      return false as never
+    })
+
+    await act(async () => button('关于').click())
+    expect(container.textContent).toContain('0.2.3')
+    expect(container.textContent).toContain('/Applications/Memos Desktop.app')
+
+    await act(async () => button('安装已构建版本 (0.2.3)').click())
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('install_local_update', { rebuild: false })
+    expect(mocks.message).toHaveBeenCalledWith('已安装 0.2.3，正在重启应用…')
+  })
+
+  it('hides macOS-only local update metadata in About when unsupported (e.g. Windows)', async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'check_local_update') {
+        return {
+          supported: false,
+          currentVersion: '0.2.31',
+          workspaceVersion: null,
+          builtVersion: null,
+          installedVersion: null,
+          projectDir: '',
+          targetAppPath: '/Applications/Memos Desktop.app',
+          canBuild: false,
+        } as never
+      }
+      return false as never
+    })
+
+    await act(async () => button('关于').click())
+    expect(container.textContent).not.toContain('/Applications/Memos Desktop.app')
+    expect(container.textContent).not.toContain('更新目标')
   })
 })

@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import type { ChangeEvent, CSSProperties, FormEvent } from 'react'
-import { addPlanItem, addPlanTag, addTodoItem, deletePlanItem, getPlanItems, getPlanTags, getTodoItems, updatePlanItem } from '../shared/settings'
-import { deletePlanPhoto, getPlanPhoto, savePlanPhoto } from '../shared/plan-photos'
+import { addPlanItem, addPlanTag, addTodoItem, deletePlanItem, getPlanItems, getPlanTags, getTodoItems, updateTodoItem, updatePlanItem } from '../shared/settings'
+import { deletePlanPhoto, getPlanPhotoForDisplay, savePlanPhoto } from '../shared/plan-photos'
 import type { PlanItem, PlanTag, TodoItem } from '../shared/types'
 import { ChoicePicker } from './ChoicePicker'
 import { DatePicker } from './DatePicker'
 import { DeleteConfirmation } from './DeleteConfirmation'
+import { ChevronIcon } from './ChevronIcon'
+import { renderSearchHighlight } from './search-highlight'
+import { normalizeSourceUrl } from '../shared/plan-links'
+import { usesNativeRecordStore } from '../shared/storage-adapter'
 
 interface PlanInterfaceProps {
   query: string
+  initialPlanId?: string | null
+  onOpenTodo?: (id: string) => void
   onMessage: (message: string) => void
 }
 
@@ -63,30 +70,53 @@ function emptyDraft(): PlanItem {
   }
 }
 
-function Photo({ id, alt, className = '' }: { id: string; alt: string; className?: string }) {
+function Photo({ id, alt, className = '', preview = false }: { id: string; alt: string; className?: string; preview?: boolean }) {
   const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [visible, setVisible] = useState(!preview || typeof IntersectionObserver === 'undefined')
+  const placeholderRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (visible || !placeholderRef.current) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) { setVisible(true); observer.disconnect() }
+    }, { rootMargin: '200px' })
+    observer.observe(placeholderRef.current)
+    return () => observer.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible) return
     let active = true
     let objectUrl: string | null = null
-    void getPlanPhoto(id).then((blob) => {
-      if (!active || !blob || typeof URL.createObjectURL !== 'function') return
+    setUrl(null)
+    setFailed(false)
+    void getPlanPhotoForDisplay(id, preview).then((blob) => {
+      if (!active) return
+      if (!blob || typeof URL.createObjectURL !== 'function') { setFailed(true); return }
       objectUrl = URL.createObjectURL(blob)
       setUrl(objectUrl)
-    }).catch(() => {})
+    }).catch(() => { if (active) setFailed(true) })
     return () => {
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [id])
+  }, [id, preview, visible, attempt])
 
-  return url ? <img className={className} src={url} alt={alt} /> : <div className={`${className} plan-photo-missing`} aria-label="照片加载中" />
+  return url && !failed ? <img className={className} src={url} alt={alt} decoding="async" onError={() => setFailed(true)} />
+    : <div ref={placeholderRef} className={`${className} plan-photo-missing ${failed ? 'has-error' : ''}`} aria-label={failed ? '照片加载失败' : '照片加载中'}>
+      {failed && <><span>照片加载失败</span>{preview ? <small>打开详情重试</small> : <button type="button" onClick={() => setAttempt((value) => value + 1)}>重新加载</button>}</>}
+    </div>
 }
 
-export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
+export function PlanInterface({ query, onMessage, initialPlanId, onOpenTodo }: PlanInterfaceProps) {
   const [items, setItems] = useState<PlanItem[]>([])
   const [tags, setTags] = useState<PlanTag[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(initialPlanId || null)
+  const targetChecked = useRef(false)
+  const todoBusyRef = useRef(false)
+  const [todoBusy, setTodoBusy] = useState(false)
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<PlanItem | null>(null)
@@ -111,7 +141,15 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
     const refresh = async () => {
       try {
         const [storedItems, storedTags] = await Promise.all([getPlanItems(), getPlanTags()])
-        if (active) { setItems(storedItems); setTags(storedTags) }
+        if (active) {
+          setItems(storedItems); setTags(storedTags)
+          if (initialPlanId && !targetChecked.current) {
+            targetChecked.current = true
+            const target = storedItems.find((item) => item.id === initialPlanId)
+            if (target) setActiveTab(target.completed ? 'done' : 'wanted')
+            else { setSelectedId(null); onMessage('关联 Plan 已不存在') }
+          }
+        }
       } catch (error) {
         if (active) onMessage(error instanceof Error ? error.message : 'Plan 读取失败')
       }
@@ -119,20 +157,26 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
     void refresh()
     window.addEventListener('focus', refresh)
     window.addEventListener('storage', refresh)
+    window.addEventListener('memos_local_record_changed', refresh)
     return () => {
       active = false
       window.removeEventListener('focus', refresh)
-      window.removeEventListener('storage', refresh)
+      window.removeEventListener('storage', refresh); window.removeEventListener('memos_local_record_changed', refresh)
     }
   }, [])
 
   useEffect(() => {
+    setLinkedTodos([])
     if (!selectedId) return
     let active = true
-    void getTodoItems().then((todos) => {
+    const refresh = () => getTodoItems().then((todos) => {
       if (active) setLinkedTodos(todos.filter((todo) => todo.planId === selectedId))
     }).catch(() => { if (active) onMessage('关联 Todo 读取失败') })
-    return () => { active = false }
+    void refresh()
+    window.addEventListener('focus', refresh)
+    window.addEventListener('storage', refresh)
+    window.addEventListener('memos_local_record_changed', refresh)
+    return () => { active = false; window.removeEventListener('focus', refresh); window.removeEventListener('storage', refresh); window.removeEventListener('memos_local_record_changed', refresh) }
   }, [selectedId])
 
   useEffect(() => {
@@ -226,6 +270,7 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
       completedDate: draft.completedDate || undefined,
     }
     try {
+      cleaned.sourceUrl = normalizeSourceUrl(draft.sourceUrl || '')
       if (creating) {
         await addPlanItem(cleaned)
         setItems((current) => [cleaned, ...current])
@@ -328,6 +373,18 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
     }
   }
 
+  const toggleLinkedTodo = async (todo: TodoItem) => {
+    if (todoBusyRef.current) return
+    todoBusyRef.current = true
+    setTodoBusy(true)
+    try {
+      const updated = await updateTodoItem(todo.id, { completed: !todo.completed })
+      if (!updated) throw new Error('Todo 不存在')
+      setLinkedTodos((current) => current.map((item) => item.id === updated.id ? updated : item))
+    } catch { onMessage('Todo 状态保存失败，请重试') }
+    finally { todoBusyRef.current = false; setTodoBusy(false) }
+  }
+
   const selectTag = (tagId: string) => {
     setDraft((current) => current && { ...current, tagIds: [...new Set([...current.tagIds, tagId])] })
     setTagPickerOpen(false)
@@ -361,7 +418,7 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
         <button type="button" className="plan-back" onClick={goBack}>← 返回 Plan</button>
         <form onSubmit={(event) => { void saveDraft(event) }}>
           <div className="plan-edit-heading">
-            <input ref={titleInputRef} className="plan-title-input" value={draft.title} placeholder="写下想做什么…" aria-label="Plan 标题"
+            <input ref={titleInputRef} className="plan-title-input" value={draft.title} placeholder="记下一件心动的事…" aria-label="Plan 标题"
               onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
           </div>
           <div className="plan-tag-editor">
@@ -396,12 +453,15 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
           </div>
           <label className="plan-editor-label" htmlFor="plan-note">想法与备注</label>
           <textarea id="plan-note" className="plan-editor-text" value={draft.note} placeholder="可以先留空，之后再补充" onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
+          <label className="plan-editor-label" htmlFor="plan-source-url">来源链接（可选）</label>
+          <input id="plan-source-url" className="plan-source-input" type="url" placeholder="https://" value={draft.sourceUrl || ''}
+            onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} />
           {draft.completed && <>
             <label className="plan-editor-label" htmlFor="plan-reflection">那天的感想</label>
             <textarea id="plan-reflection" className="plan-editor-text" value={draft.reflection} placeholder="写下你的感受" onChange={(event) => setDraft({ ...draft, reflection: event.target.value })} />
           </>}
           <details className="plan-optional-fields" open={optionalOpen} onToggle={(event) => setOptionalOpen(event.currentTarget.open)}>
-            <summary>日期与同行<span>可选</span></summary>
+            <summary className="chevron-summary"><ChevronIcon direction="right" />日期与同行<span>可选</span></summary>
             <div className="plan-edit-fields">
               <div className="plan-field"><span>同行方式</span><ChoicePicker label="同行方式" value={draft.companion}
                 options={companionOptions} onChange={(companion) => setDraft((current) => current && { ...current, companion })} /></div>
@@ -409,7 +469,7 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
                 onChange={(eventDate) => setDraft((current) => current && { ...current, eventDate })} /></div>
               <div className="plan-field"><span>计划日期</span><DatePicker label="计划日期" value={draft.plannedDate} clearable placement={draft.completed ? 'above' : 'below'}
                 onChange={(plannedDate) => setDraft((current) => current && { ...current, plannedDate })} /></div>
-              {draft.completed && <div className="plan-field"><span>做过日期</span><DatePicker label="做过日期" value={draft.completedDate} clearable placement="above"
+              {draft.completed && <div className="plan-field"><span>完成日期</span><DatePicker label="完成日期" value={draft.completedDate} clearable placement="above"
                 onChange={(completedDate) => setDraft((current) => current && { ...current, completedDate })} /></div>}
             </div>
           </details>
@@ -436,7 +496,7 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
           <div className="plan-inline-actions">
             <button type="button" onClick={startEdit}>编辑</button>
             <button type="button" className={selected.completed ? undefined : 'plan-mark-complete'} onClick={() => { void setCompleted(!selected.completed) }} disabled={busy}>
-              {selected.completed ? '标记为想做' : '✓ 标记为做过'}
+              {selected.completed ? '移回心动' : '✓ 收进回忆'}
             </button>
           </div>
         </div>
@@ -447,6 +507,14 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
           {selected.eventDate && <span>活动日期：{dateLabel(selected.eventDate)}</span>}
           {selected.plannedDate && <span>计划日期：{dateLabel(selected.plannedDate)}</span>}
         </div>
+        {selected.sourceUrl && <button type="button" className="plan-source-link" onClick={() => {
+          try {
+            const url = normalizeSourceUrl(selected.sourceUrl!)
+            if (!url) return
+            if (usesNativeRecordStore()) void invoke('open_plan_source_url', { url }).catch(() => onMessage('来源链接打开失败'))
+            else window.open(url, '_blank', 'noopener,noreferrer')
+          } catch (error) { onMessage(error instanceof Error ? error.message : '来源链接无效') }
+        }}>查看原内容 ↗</button>}
         {itemTags(selected).length > 0 && <div className="plan-detail-tags">
           {itemTags(selected).map((tag) => <span key={tag.id} className="plan-item-tag plan-colored-tag" style={tagStyle(tag)}>{tag.name}</span>)}
         </div>}
@@ -482,7 +550,12 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
           </form>}
         </section>}
         {linkedTodos.length > 0 && <section className="plan-prose-section plan-linked-todos"><h2>关联的 Todo</h2>
-          {linkedTodos.map((todo) => <p key={todo.id}>{todo.completed ? '✓' : '○'} {todo.text} <span>{shortDate(todo.date)}</span></p>)}
+          {linkedTodos.map((todo) => <div key={todo.id} className={`plan-linked-todo ${todo.completed ? 'is-complete' : ''}`}>
+            <button type="button" className="plan-linked-status" aria-label={`${todo.completed ? '重新打开' : '完成'} ${todo.text}`} aria-pressed={todo.completed} disabled={todoBusy} onClick={() => { void toggleLinkedTodo(todo) }}>{todo.completed ? '✓' : '○'}</button>
+            {onOpenTodo ? <button type="button" className="plan-linked-title" disabled={todoBusy} onClick={() => onOpenTodo(todo.id)}>{todo.text}</button> : <span className="plan-linked-title">{todo.text}</span>}
+            <time dateTime={todo.date || undefined}>{todo.date ? shortDate(todo.date) : '待安排'}</time>
+            {onOpenTodo && <button type="button" className="plan-linked-open" disabled={todoBusy} aria-label={`在 Todo 中打开 ${todo.text}`} onClick={() => onOpenTodo(todo.id)}>↗ Todo</button>}
+          </div>)}
         </section>}
       </article>
     </div>
@@ -500,8 +573,10 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
           event.currentTarget.querySelector<HTMLButtonElement>(`#plan-${next}-tab`)?.focus()
         }}>
           <button type="button" role="tab" id="plan-wanted-tab" aria-selected={activeTab === 'wanted'}
+            data-count={wanted.length || undefined}
             className={activeTab === 'wanted' ? 'is-active' : ''} onClick={() => setActiveTab('wanted')}>心动</button>
           <button type="button" role="tab" id="plan-done-tab" aria-selected={activeTab === 'done'}
+            data-count={done.length || undefined}
             className={activeTab === 'done' ? 'is-active' : ''} onClick={() => setActiveTab('done')}>回忆</button>
         </div>
         <div className="plan-section-actions">
@@ -520,30 +595,33 @@ export function PlanInterface({ query, onMessage }: PlanInterfaceProps) {
       {activeTab === 'wanted' ? <section id="plan-wanted-panel" className="plan-wanted-section" role="tabpanel" aria-labelledby="plan-wanted-tab">
         {wanted.length ? <div className="plan-wanted-grid">
           {wanted.map((item) => <button key={item.id} type="button" className="plan-wanted-item" onClick={() => openItem(item)}>
-            <span className="plan-wanted-main"><strong>{item.title}</strong>
-              {itemTags(item).length > 0 && <span className="plan-wanted-meta">
-                {itemTags(item).map((tag) => <span key={tag.id} className="plan-item-tag plan-colored-tag" style={tagStyle(tag)}>{tag.name}</span>)}
+            <span className="plan-wanted-main">
+              <strong>{renderSearchHighlight(item.title, needle)}</strong>
+              {item.note && <span className="plan-wanted-note">{renderSearchHighlight(item.note, needle)}</span>}
+              {(itemTags(item).length > 0 || item.sourceUrl) && <span className="plan-wanted-meta">
+                {itemTags(item).map((tag) => <span key={tag.id} className="plan-item-tag plan-colored-tag" style={tagStyle(tag)}>{renderSearchHighlight(tag.name, needle)}</span>)}
+                {item.sourceUrl && <span className="plan-item-source-badge">↗ 来源链接</span>}
               </span>}
             </span>
             <span className="plan-wanted-trailing">
               {(item.plannedDate || item.eventDate) && <span className="plan-wanted-date">{shortDate(item.plannedDate || item.eventDate!)}</span>}
               {item.companion !== 'undecided' && <span>{companionLabels[item.companion]}</span>}
-              <span aria-hidden="true">›</span>
+              <ChevronIcon direction="right" />
             </span>
           </button>)}
-        </div> : <div className="plan-empty">{needle || companionFilter !== 'all' || activeTagId ? <p>没有符合条件的想做事项</p> : <><strong>还没有想做的事</strong><p>想到想去的地方或想体验的事，就记在这里。</p><button type="button" onClick={startCreate}>＋ 记一件想做的事</button></>}</div>}
+        </div> : <div className="plan-empty">{needle || companionFilter !== 'all' || activeTagId ? <p>没有符合条件的心动事项</p> : <><strong>还没有心动事项</strong><p>想到想去的地方或想体验的事，就记在这里。</p><button type="button" onClick={startCreate}>＋ 记一件心动的事</button></>}</div>}
       </section> : <section id="plan-done-panel" className="plan-done-section" role="tabpanel" aria-labelledby="plan-done-tab">
         {done.length ? <div className="plan-gallery">
           {done.map((item) => <button key={item.id} type="button" className={`plan-gallery-item ${item.photoIds.length ? '' : 'is-text-only'}`} onClick={() => openItem(item)}>
-            {item.photoIds[0] && <Photo id={item.photoIds[0]} alt={`${item.title}的封面照片`} className="plan-gallery-cover" />}
-            <strong>{item.title}</strong>
+            {item.photoIds[0] && <Photo id={item.photoIds[0]} preview alt={`${item.title}的封面照片`} className="plan-gallery-cover" />}
+            <strong>{renderSearchHighlight(item.title, needle)}</strong>
             {itemTags(item).length > 0 && <span className="plan-gallery-tags">
-              {itemTags(item).map((tag) => <span key={tag.id} className="plan-item-tag plan-colored-tag" style={tagStyle(tag)}>{tag.name}</span>)}
+              {itemTags(item).map((tag) => <span key={tag.id} className="plan-item-tag plan-colored-tag" style={tagStyle(tag)}>{renderSearchHighlight(tag.name, needle)}</span>)}
             </span>}
-            {!item.photoIds.length && (item.reflection || item.note) && <p>{item.reflection || item.note}</p>}
-            <small>{item.completedDate ? shortDate(item.completedDate) : '已做过'}</small>
+            {!item.photoIds.length && (item.reflection || item.note) && <p>{renderSearchHighlight(item.reflection || item.note, needle)}</p>}
+            <small>{item.completedDate ? shortDate(item.completedDate) : '已完成'}</small>
           </button>)}
-        </div> : <div className="plan-empty">{needle || companionFilter !== 'all' || activeTagId ? <p>没有符合条件的做过记录</p> : <><strong>做过的事会留在这里</strong><p>标记做过后，可以继续添加照片和感想。</p></>}</div>}
+        </div> : <div className="plan-empty">{needle || companionFilter !== 'all' || activeTagId ? <p>没有符合条件的回忆</p> : <><strong>完成的心动事项会留在这里</strong><p>收进回忆后，可以继续添加照片和感想。</p></>}</div>}
       </section>
       }
     </div>

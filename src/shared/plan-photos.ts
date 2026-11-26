@@ -102,6 +102,27 @@ async function transact<T>(
   })
 }
 
+export const MEMO_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+export const MEMO_ALLOWED_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+
+export function validateMemoImageFile(file: Pick<File, 'type' | 'size'>): void {
+  const mime = (file.type || '').toLowerCase()
+  if (!MEMO_ALLOWED_IMAGE_MIMES.includes(mime as (typeof MEMO_ALLOWED_IMAGE_MIMES)[number])) {
+    throw new Error('仅支持 PNG、JPEG、WebP、GIF 图片')
+  }
+  if (!Number.isSafeInteger(file.size) || file.size <= 0) {
+    throw new Error('图片文件为空或无效')
+  }
+  if (file.size > MEMO_IMAGE_MAX_BYTES) {
+    throw new Error('单张图片不能超过 10MB')
+  }
+}
+
+export async function saveMemoImage(file: File): Promise<string> {
+  validateMemoImageFile(file)
+  return savePlanPhoto(file)
+}
+
 export async function savePlanPhoto(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) throw new Error('只能添加图片文件')
   const id = crypto.randomUUID()
@@ -139,20 +160,24 @@ export async function getPlanPhoto(id: string): Promise<Blob | null> {
     const info = result.photo
     if (!info) return null
     if (info.id !== id) throw new Error('照片 ID 不一致')
+    return readNativePhotoBlob(info)
+  }
+  return getLegacyPhoto(id)
+}
+
+async function readNativePhotoBlob(info: NativePhotoInfo): Promise<Blob> {
     const chunks: ArrayBuffer[] = []
     const checksum = createPhotoChecksum()
     for (let offset = 0; offset < info.size; offset += PHOTO_CHUNK_BYTES) {
-      const values = await invoke<number[]>('read_local_photo_chunk', { photoId: id, offset })
+      const values = await invoke<number[]>('read_local_photo_chunk', { photoId: info.id, offset })
       if (!Array.isArray(values) || values.length !== Math.min(PHOTO_CHUNK_BYTES, info.size - offset)
-        || values.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) throw new Error(`照片 ${id} 分块不完整`)
+        || values.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) throw new Error(`照片 ${info.id} 分块不完整`)
       const bytes = new Uint8Array(values)
       checksum.update(bytes)
       chunks.push(bytes.buffer)
     }
-    if (checksum.digest() !== info.checksum) throw new Error(`照片 ${id} 内容校验失败`)
+    if (checksum.digest() !== info.checksum) throw new Error(`照片 ${info.id} 内容校验失败`)
     return new Blob(chunks, { type: info.mimeType })
-  }
-  return getLegacyPhoto(id)
 }
 
 async function getLegacyPhoto(id: string): Promise<Blob | null> {
@@ -160,6 +185,194 @@ async function getLegacyPhoto(id: string): Promise<Blob | null> {
     const request = store.get(id)
     request.onsuccess = () => resolve((request.result as StoredPhoto | undefined)?.blob || null)
   })
+}
+
+// Derived previews live separately from originals and never participate in backup or sync.
+const PREVIEW_DATABASE = 'memos-plan-photo-previews'
+const DISPLAY_CACHE_BYTES = 32 * 1024 * 1024
+const PREVIEW_MAX_BYTES = 512 * 1024
+const displayCache = new Map<string, Blob>()
+const displayLoads = new Map<string, Promise<Blob | null>>()
+let displayBytes = 0
+let previewJobs = 0
+const previewWaiters: (() => void)[] = []
+
+function rememberDisplay(key: string, blob: Blob): Blob {
+  if (blob.size > DISPLAY_CACHE_BYTES) return blob
+  const previous = displayCache.get(key)
+  if (previous) displayBytes -= previous.size
+  displayCache.delete(key)
+  displayCache.set(key, blob)
+  displayBytes += blob.size
+  while (displayCache.size > 64 || displayBytes > DISPLAY_CACHE_BYTES) {
+    const oldest = displayCache.keys().next().value!
+    displayBytes -= displayCache.get(oldest)!.size
+    displayCache.delete(oldest)
+  }
+  return blob
+}
+
+async function displayLoad(key: string, load: () => Promise<Blob | null>): Promise<Blob | null> {
+  const cached = displayCache.get(key)
+  if (cached) { displayCache.delete(key); displayCache.set(key, cached); return cached }
+  const pending = displayLoads.get(key)
+  if (pending) return pending
+  const task = load().then((blob) => blob ? rememberDisplay(key, blob) : null)
+  displayLoads.set(key, task)
+  try { return await task } finally { displayLoads.delete(key) }
+}
+
+interface StoredPreview { key: string; blob: Blob; checksum: string }
+
+async function previewTransaction<T>(operation: (store: IDBObjectStore, resolve: (value: T) => void) => void, mode: IDBTransactionMode): Promise<T> {
+  const database = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(PREVIEW_DATABASE, 1)
+    request.onupgradeneeded = () => request.result.createObjectStore('previews', { keyPath: 'key' })
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error || new Error('缩略图库不可用'))
+    request.onblocked = () => reject(new Error('缩略图库被占用'))
+  })
+  return new Promise<T>((resolve, reject) => {
+    const transaction = database.transaction('previews', mode)
+    let result: T
+    transaction.oncomplete = () => { database.close(); resolve(result) }
+    transaction.onerror = transaction.onabort = () => { database.close(); reject(transaction.error || new Error('缩略图库不可用')) }
+    operation(transaction.objectStore('previews'), (value) => { result = value })
+  })
+}
+
+async function blobChecksum(blob: Blob): Promise<string> {
+  const checksum = createPhotoChecksum()
+  checksum.update(new Uint8Array(await blob.arrayBuffer()))
+  return checksum.digest()
+}
+
+async function readPreview(key: string): Promise<Blob | null> {
+  try {
+    const value = await previewTransaction<StoredPreview | undefined>((store, resolve) => {
+      const request = store.get(key)
+      request.onsuccess = () => resolve(request.result)
+    }, 'readonly')
+    if (value?.key === key && value.blob instanceof Blob && value.blob.type === 'image/jpeg'
+      && value.blob.size > 0 && value.blob.size <= PREVIEW_MAX_BYTES
+      && await blobChecksum(value.blob) === value.checksum) return value.blob
+  } catch { /* A missing or broken derived cache must not hide a healthy original. */ }
+  return null
+}
+
+async function createPreview(blob: Blob): Promise<Blob> {
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const image = new Image()
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = () => reject(new Error('照片无法解码'))
+      image.src = objectUrl
+    })
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('照片尺寸无效')
+    const ratio = Math.min(1, 960 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio))
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('无法生成照片缩略图')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const preview = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((value) => value ? resolve(value) : reject(new Error('无法生成照片缩略图')), 'image/jpeg', 0.72)
+    })
+    if (preview.type !== 'image/jpeg' || !preview.size || preview.size > PREVIEW_MAX_BYTES) throw new Error('照片缩略图无效')
+    return preview
+  } finally { URL.revokeObjectURL(objectUrl) }
+}
+
+/** UI-only cache: integrity-sensitive callers continue to use getPlanPhoto directly. */
+export async function getPlanPhotoForDisplay(id: string, preview = false): Promise<Blob | null> {
+  let source: string
+  let legacy: Blob | null = null
+  let nativeInfo: NativePhotoInfo | null = null
+  if (usesNativeRecordStore()) {
+    const result = await invoke<{ migrated: boolean; photo: NativePhotoInfo | null }>('read_local_photo_info', { photoId: id })
+    if (!result || typeof result.migrated !== 'boolean' || !('photo' in result)) throw new Error('照片存储状态无效')
+    if (result.photo) validateNativePhoto(result.photo)
+    if (!result.migrated) legacy = await getLegacyPhoto(id)
+    if (!legacy) {
+      if (!result.photo) return null
+      if (result.photo.id !== id) throw new Error('照片 ID 不一致')
+      nativeInfo = result.photo
+      source = `native:${result.photo.checksum}:${result.photo.size}:${result.photo.mimeType}`
+    } else source = `legacy:${await blobChecksum(legacy)}:${legacy.type}`
+  } else {
+    legacy = await getLegacyPhoto(id)
+    if (!legacy) return null
+    source = `legacy:${await blobChecksum(legacy)}:${legacy.type}`
+  }
+  const originalKey = `original:${id}:${source}`
+  const original = () => displayLoad(originalKey, () => legacy ? Promise.resolve(legacy) : readNativePhotoBlob(nativeInfo!))
+  if (!preview) return original()
+  const key = `preview-v1:${id}:${source}`
+  return displayLoad(key, async () => {
+    const stored = await readPreview(key)
+    if (stored) return stored
+    if (previewJobs >= 2) await new Promise<void>((resolve) => previewWaiters.push(resolve))
+    else previewJobs++
+    try {
+      const blob = await original()
+      if (!blob) return null
+      const thumbnail = await createPreview(blob)
+      try {
+        const checksum = await blobChecksum(thumbnail)
+        await previewTransaction<void>((store) => { store.put({ key, blob: thumbnail, checksum } satisfies StoredPreview) }, 'readwrite')
+      } catch { /* Still show the preview when a disposable cache cannot be persisted. */ }
+      return thumbnail
+    } finally {
+      const next = previewWaiters.shift()
+      if (next) next()
+      else previewJobs--
+    }
+  })
+}
+
+const PHOTO_URL_CACHE_LIMIT = 40
+const photoUrlCache = new Map<string, string>()
+
+function photoUrlKey(id: string, preview: boolean): string {
+  return `${preview ? 'preview' : 'full'}:${id}`
+}
+
+export function peekPlanPhotoDisplayUrl(id: string, preview = false): string {
+  const key = photoUrlKey(id, preview)
+  const hit = photoUrlCache.get(key)
+  if (!hit) return ''
+  photoUrlCache.delete(key)
+  photoUrlCache.set(key, hit)
+  return hit
+}
+
+export function evictPlanPhotoDisplayUrl(id: string, preview = false): void {
+  const key = photoUrlKey(id, preview)
+  const existing = photoUrlCache.get(key)
+  if (existing) {
+    photoUrlCache.delete(key)
+    URL.revokeObjectURL(existing)
+  }
+}
+
+export function cachePlanPhotoDisplayUrl(id: string, preview: boolean, blob: Blob): string {
+  const existing = peekPlanPhotoDisplayUrl(id, preview)
+  if (existing) return existing
+  const key = photoUrlKey(id, preview)
+  const objectUrl = URL.createObjectURL(blob)
+  photoUrlCache.set(key, objectUrl)
+  while (photoUrlCache.size > PHOTO_URL_CACHE_LIMIT) {
+    const oldestKey = photoUrlCache.keys().next().value
+    if (!oldestKey) break
+    const oldestUrl = photoUrlCache.get(oldestKey)
+    photoUrlCache.delete(oldestKey)
+    if (oldestUrl) URL.revokeObjectURL(oldestUrl)
+  }
+  return objectUrl
 }
 
 export async function listPlanPhotos(): Promise<PlanPhotoInfo[]> {

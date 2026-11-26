@@ -11,6 +11,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 // Mock @tauri-apps/api/core
 const mockInvoke = vi.fn().mockResolvedValue(null)
+const listenMock = vi.fn().mockResolvedValue(() => {})
+vi.mock('@tauri-apps/api/event', () => ({ listen: (...args: unknown[]) => listenMock(...args) }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
 }))
@@ -31,6 +33,7 @@ describe('DesktopApp', () => {
 
   beforeEach(() => {
     mockInvoke.mockClear()
+    listenMock.mockClear()
     mockInvoke.mockImplementation(async (cmd: string) => cmd === 'save_local_memo' ? '/tmp/test-memo.md' : null)
     localStorage.clear()
 
@@ -54,6 +57,7 @@ describe('DesktopApp', () => {
 
   afterEach(() => {
     document.body.removeChild(container)
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
     vi.restoreAllMocks()
   })
 
@@ -69,6 +73,27 @@ describe('DesktopApp', () => {
     })
     return root!
   }
+
+  it('opens a collapsed Todo through its global shortcut and preserves both drafts', async () => {
+    let handler: (event: { payload: string }) => void = () => {}
+    const unlisten = vi.fn()
+    listenMock.mockImplementation(async (_name, callback) => { handler = callback; return unlisten })
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+    vi.spyOn(settingsModule, 'getSavedMemos').mockResolvedValue([])
+    const root = await renderApp()
+    await act(async () => setInputValue(container.querySelector('textarea')!, 'Memo 草稿'))
+    await act(async () => handler({ payload: 'todo' }))
+    await act(async () => setInputValue(container.querySelector('textarea')!, 'Todo 草稿'))
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
+    expect(container.querySelector('.desktop-bubble-btn')).not.toBeNull()
+    await act(async () => handler({ payload: 'todo' }))
+    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Todo 草稿')
+    await act(async () => handler({ payload: 'memo' }))
+    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Memo 草稿')
+    expect(mockInvoke).toHaveBeenCalledWith('set_panel_state', { expanded: true })
+    await act(async () => root.unmount())
+    expect(unlisten).toHaveBeenCalled()
+  })
 
   it('renders expanded card by default with mode tabs', async () => {
     await renderApp()
@@ -123,6 +148,7 @@ describe('DesktopApp', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     mockInvoke.mockClear()
+    listenMock.mockClear()
 
     const bubbleBtn = container.querySelector('.desktop-bubble-btn') as HTMLButtonElement
     await act(async () => {
@@ -189,7 +215,8 @@ describe('DesktopApp', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
 
-    expect(addMemoSpy).toHaveBeenCalled()
+    expect(addMemoSpy).toHaveBeenCalledWith(expect.objectContaining({ folder: '其他' }))
+    expect(JSON.parse(localStorage.getItem('memos_folders_list') || '[]')).toContain('其他')
     expect(container.querySelector('.status-message')?.textContent).toContain('Memo 已保存到本地')
   })
 
@@ -415,6 +442,7 @@ describe('DesktopApp', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     mockInvoke.mockClear()
+    listenMock.mockClear()
 
     const bubbleBtn = container.querySelector('.desktop-bubble-btn') as HTMLButtonElement
     await act(async () => {
@@ -439,5 +467,58 @@ describe('DesktopApp', () => {
       bubbleBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }))
     })
     expect(mockInvoke.mock.calls.filter(([cmd, args]) => cmd === 'set_panel_state' && args?.expanded === true)).toHaveLength(1)
+  })
+
+  it('does not intercept Enter or Backspace during IME composition in MemoEditor', async () => {
+    await renderApp()
+    const textarea = container.querySelector<HTMLTextAreaElement>('.memo-textarea')!
+    expect(textarea).not.toBeNull()
+
+    await act(async () => {
+      textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    })
+
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(enterEvent, 'isComposing', { value: true })
+    await act(async () => {
+      textarea.dispatchEvent(enterEvent)
+    })
+    expect(enterEvent.defaultPrevented).toBe(false)
+
+    const backspaceEvent = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+    Object.defineProperty(backspaceEvent, 'isComposing', { value: true })
+    await act(async () => {
+      textarea.dispatchEvent(backspaceEvent)
+    })
+    expect(backspaceEvent.defaultPrevented).toBe(false)
+
+    await act(async () => {
+      textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    })
+  })
+
+  it('scrolls MemoEditor textarea to keep caret visible when pressing Enter on a bottom list item', async () => {
+    await renderApp()
+    const textarea = container.querySelector<HTMLTextAreaElement>('.memo-textarea')!
+    expect(textarea).not.toBeNull()
+
+    const initialText = '- 其他功能\n  - 配方切换\n- 料仓\n  - 开启关闭\n- 成品\n  - 二维码解析失败时弹框提示'
+    Object.defineProperty(textarea, 'clientHeight', { value: 140, configurable: true })
+    Object.defineProperty(textarea, 'scrollHeight', { value: 240, configurable: true })
+    textarea.scrollTop = 0
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(textarea, initialText)
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    textarea.setSelectionRange(initialText.length, initialText.length)
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+
+    expect(textarea.value).toBe(`${initialText}\n  - `)
+    expect(textarea.scrollTop).toBe(100)
   })
 })

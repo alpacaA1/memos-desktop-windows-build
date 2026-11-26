@@ -2,6 +2,7 @@
 .todo-calendar-heading { min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px; }
 .todo-calendar-heading strong { color: var(--foreground); font-size: 16px; font-weight: 600; white-space: nowrap; }
 .todo-calendar-heading > div { display: flex; align-items: center; gap: 6px; }
+.todo-calendar-heading > div > button { display: inline-flex; align-items: center; justify-content: center; }
 .todo-calendar-heading button { min-width: 30px; height: 30px; padding: 0 9px; border-radius: 7px; background: transparent; color: var(--secondary-foreground); font-size: 13px; }
 .todo-calendar-heading button:hover { background: var(--accent); color: var(--foreground); }
 
@@ -47,10 +48,33 @@
 .todo-context-menu button:hover, .todo-context-menu button:focus-visible { background: var(--accent); outline: 0; }
 
 .todo-calendar-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; margin: 0 16px 16px; }
-.todo-weekdays { flex: none; min-width: 910px; display: grid; grid-template-columns: repeat(7, minmax(130px, 1fr)); }
+.todo-weekdays { flex: none; min-width: calc(var(--todo-day-count, 7) * 130px); display: grid; grid-template-columns: repeat(var(--todo-day-count, 7), minmax(130px, 1fr)); }
 .todo-weekdays span { padding: 5px 0 10px; color: var(--secondary-foreground); font-size: 12px; text-align: center; }
-.todo-week-grid { flex: 1; min-width: 910px; display: grid; grid-template-columns: repeat(7, minmax(130px, 1fr)); }
+.todo-week-grid { flex: 1; min-width: calc(var(--todo-day-count, 7) * 130px); display: grid; grid-template-columns: repeat(var(--todo-day-count, 7), minmax(130px, 1fr)); }
 .todo-week-grid.is-dragging-task .todo-day-create { pointer-events: none; }
+.todo-weekday-picker { position: relative; flex: none; }
+.todo-weekday-picker .todo-weekday-trigger { display: inline-flex; align-items: center; gap: 7px; background: transparent; font-size: 12px; }
+.todo-weekday-trigger svg { display: block; flex: none; width: 12px; height: 12px; }
+.todo-weekday-trigger[aria-expanded="true"] { background: var(--accent); color: var(--foreground); }
+.todo-weekday-trigger:disabled { opacity: .5; cursor: default; }
+.todo-weekday-menu { position: absolute; top: calc(100% + 5px); right: 0; z-index: 6; width: min(228px, calc(100vw - 36px)); max-height: calc(100vh - 132px); overflow-y: auto; padding: 12px; border: 1px solid var(--surface-hover); border-radius: 8px; background: var(--card); color: var(--foreground); box-shadow: 0 10px 28px rgb(20 27 38 / .17); }
+.todo-weekday-menu > strong { display: block; font-size: 13px; }
+.todo-weekday-presets { display: flex; gap: 3px; margin: 10px 0 6px; padding: 3px; border-radius: 6px; background: var(--surface-sidebar); }
+.todo-weekday-presets button { flex: 1; min-height: 28px; height: auto; font-size: 12px; border-radius: 5px; }
+.todo-weekday-presets button[aria-pressed="true"] { background: var(--interactive-soft); color: var(--foreground); }
+.todo-weekday-options { display: flex; flex-direction: column; }
+.todo-weekday-options label { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 4px 7px; border-radius: 5px; color: var(--foreground); font-size: 12px; cursor: pointer; }
+.todo-weekday-options label:hover { background: var(--accent); }
+.todo-weekday-options input { appearance: none; flex: none; width: 15px; height: 15px; margin: 0; border: 1px solid var(--secondary-foreground); border-radius: 3px; background: var(--card); cursor: pointer; }
+.todo-weekday-options input:checked { border-color: var(--ring); background: var(--ring); }
+.todo-weekday-options input:checked::after { content: ''; display: block; width: 4px; height: 8px; margin: 1px 0 0 4px; border-right: 2px solid white; border-bottom: 2px solid white; transform: rotate(45deg); }
+.todo-weekday-options input:disabled { cursor: default; opacity: .55; }
+.todo-weekday-menu > small { display: block; margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--surface-hover); color: var(--secondary-foreground); font-size: 11px; }
+.todo-weekday-picker button:focus-visible, .todo-weekday-options input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.todo-hidden-days-notice { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 20px 5px; color: var(--secondary-foreground); font-size: 12px; }
+.todo-hidden-days-notice button { padding: 3px 5px; border-radius: 5px; background: transparent; color: var(--ring); font-size: 12px; }
+.todo-hidden-days-notice button:hover { background: var(--accent); }
+.todo-hidden-days-notice button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .todo-day {
   min-width: 0;
   padding: 0 5px 12px;
@@ -122,3 +146,34 @@
   .todo-editor-footer { align-items: flex-start; flex-direction: column; }
   .todo-editor-actions { align-self: flex-end; }
 }
+
+.todo-unscheduled { flex: none; max-height: 180px; overflow-y: auto; padding: 10px 20px; background: var(--surface-sidebar); border-bottom: 1px solid var(--surface-hover); }
+.todo-unscheduled.is-drop-target { background: var(--interactive-soft); }
+.todo-unscheduled header { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.todo-unscheduled header button { padding: 5px 8px; border-radius: 6px; background: transparent; color: var(--secondary-foreground); font-size: 12px; }
+.todo-unscheduled header button:hover { background: var(--surface-hover); color: var(--foreground); }
+.todo-unscheduled-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; }
+.todo-unscheduled-items:not(:empty) { margin-top: 8px; }
+.todo-unscheduled-items .todo-task + .todo-task { margin-top: 0; }
+
+.todo-plan-link { flex: none; padding: 0 2px; background: transparent; color: var(--secondary-foreground); font-size: 10px; line-height: 18px; cursor: pointer; }
+.todo-plan-link:hover { color: var(--ring); }
+.todo-overdue { flex: none; padding: 0 20px 10px; }
+.todo-overdue-toggle { display: flex; align-items: center; gap: 7px; padding: 6px 0; background: transparent; color: var(--foreground); font-size: 12px; }
+.todo-overdue-toggle span { padding: 1px 6px; border-radius: 5px; background: var(--surface-sidebar); color: var(--secondary-foreground); }
+.todo-overdue-items { max-height: 160px; overflow-y: auto; padding: 3px 2px; }
+.todo-overdue-row { display: flex; align-items: center; gap: 12px; margin-top: 5px; }
+.todo-overdue-row time { flex: none; color: var(--secondary-foreground); font-size: 11px; }
+.todo-overdue-row .todo-task { flex: 1; }
+.todo-overdue-actions { display: flex; gap: 5px; flex: none; }
+.todo-overdue-actions button { padding: 6px 8px; border-radius: 5px; background: var(--surface-sidebar); color: var(--secondary-foreground); font-size: 12px; }
+.todo-overdue-actions button:hover { background: var(--interactive-soft); color: var(--foreground); }
+.todo-overdue button:focus-visible, .todo-plan-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .todo-overdue { padding: 0 14px 8px; }
+  .todo-overdue-row { flex-wrap: wrap; gap: 6px; }
+  .todo-overdue-row .todo-task { flex-basis: calc(100% - 95px); }
+  .todo-overdue-actions { margin-left: auto; }
+}
+.todo-batch-content { display: contents; border: 0; margin: 0; padding: 0; }
+.todo-batch-content:disabled button { opacity: .5; cursor: default; }

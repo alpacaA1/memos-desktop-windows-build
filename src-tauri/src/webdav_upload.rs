@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "android"))]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -14,6 +15,53 @@ const BASE: &str = "https://dav.jianguoyun.com/dav/";
 const MAX_BATCH: usize = 25;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 static UPLOAD_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(not(target_os = "android"))]
+const CURL_WRITE_OUT: &str = "\n%{http_code}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}";
+
+#[cfg(not(target_os = "android"))]
+fn curl_metadata(output: &[u8]) -> Result<(usize, &str), String> {
+    let split = output.iter().rposition(|byte| *byte == b'\n')
+        .ok_or("WebDAV 响应状态缺失")?;
+    let metadata = std::str::from_utf8(&output[split + 1..])
+        .map_err(|_| "WebDAV 响应状态无效")?;
+    Ok((split, metadata))
+}
+
+#[cfg(not(target_os = "android"))]
+fn curl_network_error(method: &str, code: i32, output: &[u8]) -> String {
+    let operation = match method {
+        "MKCOL" => "创建云端目录",
+        "GET" => "读取云端文件",
+        "PUT" => "上传云端文件",
+        "PROPFIND" => "读取云端目录",
+        _ => "访问云端",
+    };
+    let detail = curl_metadata(output).ok().and_then(|(_, metadata)| {
+        let fields: Vec<_> = metadata.split('|').collect();
+        if fields.len() != 6 { return None; }
+        let times: Option<Vec<f64>> = fields[1..].iter().map(|field| {
+            field.parse::<f64>().ok().filter(|time| time.is_finite() && *time >= 0.0)
+        }).collect();
+        let times = times?;
+        let phase = if times[3] > 0.0 {
+            "读取响应内容阶段"
+        } else if times[0] == 0.0 {
+            "域名解析阶段"
+        } else if times[1] == 0.0 {
+            "建立网络连接阶段"
+        } else if times[2] == 0.0 {
+            "代理隧道或 TLS 握手阶段"
+        } else {
+            "等待坚果云响应阶段"
+        };
+        Some(format!("；{phase}；已等待 {:.1} 秒", times[4]))
+    }).unwrap_or_default();
+    let failure = if code == 28 { "请求超时" } else { "网络请求失败" };
+    // Only curl's numeric timing trailer enters diagnostics. Response bodies and
+    // stderr can contain private content, URLs or credentials and stay private.
+    format!("WebDAV {failure}（{operation}{detail}；curl 状态 {code}）")
+}
 
 pub(crate) struct Response {
     pub(crate) status: u16,
@@ -90,6 +138,8 @@ pub(crate) struct CurlDav {
     base: String,
     authorization: String,
     scratch: PathBuf,
+    #[cfg(not(target_os = "android"))]
+    proxy: Option<String>,
 }
 
 impl CurlDav {
@@ -119,6 +169,8 @@ impl CurlDav {
             base: BASE.into(),
             authorization,
             scratch,
+            #[cfg(not(target_os = "android"))]
+            proxy: crate::webdav_proxy::system_proxy()?,
         })
     }
 }
@@ -143,7 +195,21 @@ impl Dav for CurlDav {
         let file = body
             .map(|bytes| BodyFile::new(&self.scratch, bytes))
             .transpose()?;
+        #[cfg(target_os = "android")]
+        {
+            let output = BodyFile::new(&self.scratch, &[])?;
+            let status = crate::android::request(method, path, &self.authorization,
+                file.as_ref().map(|file| file.0.as_path()), &output.0, create_only)?;
+            return Ok(Response { status, body: fs::read(&output.0).map_err(|error| error.to_string())? });
+        }
+        #[cfg(not(target_os = "android"))]
+        {
         let mut command = Command::new("curl");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
         #[cfg(test)]
         let protocol = if self.base.starts_with("http://127.0.0.1:") {
             "=http"
@@ -173,10 +239,13 @@ impl Dav for CurlDav {
             "--output",
             "-",
             "--write-out",
-            "\n%{http_code}",
+            CURL_WRITE_OUT,
             "--config",
             "-",
         ]);
+        if let Some(proxy) = &self.proxy {
+            command.args(["--proxy", proxy]);
+        }
         if let Some(file) = &file {
             command
                 .arg("--data-binary")
@@ -213,24 +282,17 @@ impl Dav for CurlDav {
             .wait_with_output()
             .map_err(|_| "WebDAV 请求未完成".to_string())?;
         if !output.status.success() {
-            return Err(format!(
-                "WebDAV 网络请求失败（curl 状态 {}）",
-                output.status.code().unwrap_or(-1)
-            ));
+            return Err(curl_network_error(method, output.status.code().unwrap_or(-1), &output.stdout));
         }
-        if output.stdout.len() < 4 {
-            return Err("WebDAV 响应状态缺失".into());
-        }
-        let split = output.stdout.len() - 4;
-        let status = std::str::from_utf8(&output.stdout[split + 1..])
-            .ok()
+        let (split, metadata) = curl_metadata(&output.stdout)?;
+        let status = metadata.split('|').next()
             .and_then(|value| value.parse::<u16>().ok())
-            .filter(|_| output.stdout[split] == b'\n')
             .ok_or("WebDAV 响应状态无效")?;
         Ok(Response {
             status,
             body: output.stdout[..split].to_vec(),
         })
+        }
     }
 }
 
@@ -327,18 +389,20 @@ pub(crate) fn upload_at(
     let mut uploaded = 0;
     let mut collections = HashSet::new();
     for event in pending.iter().take(MAX_BATCH) {
-        if event["kind"] == "plan" && event["operation"] == "put" {
-            for id in event["value"]["photoIds"]
-                .as_array()
-                .ok_or("Plan 照片列表无效")?
-            {
-                let photo_root = photo_root.ok_or("此 Plan 引用了照片，须先完成原图上传与校验")?;
-                crate::webdav_photos::upload_original(
-                    client,
-                    photo_root,
-                    id.as_str().ok_or("照片 ID 无效")?,
-                    &mut collections,
-                )?;
+        if matches!(event["kind"].as_str(), Some("plan" | "memo")) && event["operation"] == "put" {
+            if event["kind"] == "plan" || event["value"].get("photoIds").is_some() {
+                for id in event["value"]["photoIds"]
+                    .as_array()
+                    .ok_or("照片列表无效")?
+                {
+                    let photo_root = photo_root.ok_or("此记录引用了照片，须先完成原图上传与校验")?;
+                    crate::webdav_photos::upload_original(
+                        client,
+                        photo_root,
+                        id.as_str().ok_or("照片 ID 无效")?,
+                        &mut collections,
+                    )?;
+                }
             }
         }
         let path = event_path(event)?;
@@ -605,6 +669,78 @@ mod tests {
     }
 
     #[test]
+    fn timeout_diagnostics_distinguish_connection_and_response_phases() {
+        for (metadata, phase) in [
+            ("000|0|0|0|0|10.001", "域名解析阶段"),
+            ("000|0.002|0|0|0|10.001", "建立网络连接阶段"),
+            ("000|0.002|0.003|0|0|10.001", "代理隧道或 TLS 握手阶段"),
+            ("000|0.002|0.003|0.04|0|30.001", "等待坚果云响应阶段"),
+            ("200|0.002|0.003|0.04|0.06|30.001", "读取响应内容阶段"),
+        ] {
+            let output = format!("private response body\n{metadata}");
+            let error = curl_network_error("GET", 28, output.as_bytes());
+            assert!(error.contains("请求超时") && error.contains("读取云端文件"));
+            assert!(error.contains(phase), "{error}");
+            assert!(error.contains("curl 状态 28") && error.contains("已等待"));
+            assert!(!error.contains("private response body"));
+        }
+        for output in [
+            "private response body",
+            "private response body\n000|NaN|0|0|0|30",
+            "private response body\n000|0|0|0|0|-1",
+        ] {
+            let error = curl_network_error("PUT", 28, output.as_bytes());
+            assert_eq!(error, "WebDAV 请求超时（上传云端文件；curl 状态 28）");
+        }
+    }
+
+    #[test]
+    fn curl_metadata_preserves_binary_body_and_uses_only_final_trailer() {
+        let output = b"\xff\0private\n200|fake\n000|0.002|0.003|0.04|0|30.001";
+        let (split, metadata) = curl_metadata(output).unwrap();
+        assert_eq!(&output[..split], b"\xff\0private\n200|fake");
+        assert_eq!(metadata, "000|0.002|0.003|0.04|0|30.001");
+        assert!(curl_metadata(b"missing trailer").is_err());
+    }
+
+    #[test]
+    fn real_curl_response_timeout_reports_phase_without_exposing_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (release, released) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("本机超时测试服务未收到请求: {error}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            // Send headers and a private partial body, then leave the transfer open.
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nprivate").unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(5));
+        });
+        let output = Command::new("curl").args([
+            "-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "1",
+            "--write-out", CURL_WRITE_OUT, &format!("http://127.0.0.1:{port}/probe"),
+        ]).output().unwrap();
+        let _ = release.send(());
+        server.join().unwrap();
+        assert_eq!(output.status.code(), Some(28));
+        let error = curl_network_error("GET", 28, &output.stdout);
+        assert!(error.contains("读取响应内容阶段") && error.contains("1.0 秒"), "{error}");
+        assert!(!error.contains("private"));
+    }
+
+    #[test]
     fn curl_adapter_sends_auth_from_pipe_and_reads_http_status() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -644,6 +780,7 @@ mod tests {
             base: format!("http://127.0.0.1:{port}/"),
             authorization: basic_auth("a@example.com", "secret").unwrap(),
             scratch: std::env::temp_dir(),
+            proxy: None,
         };
         let response = client.request("GET", "probe", None, false).unwrap();
         assert_eq!(response.status, 200);
@@ -702,11 +839,54 @@ mod tests {
             base: format!("http://127.0.0.1:{port}/"),
             authorization: basic_auth("a@example.com", "secret").unwrap(),
             scratch: std::env::temp_dir(),
+            proxy: None,
         };
         let response = client
             .request("PUT", "record.json", Some(b"{\"hello\":true}"), true)
             .unwrap();
         assert_eq!(response.status, 201);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn curl_adapter_routes_through_configured_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("本机代理测试服务未收到请求: {error}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let length = stream.read(&mut chunk).unwrap();
+                assert!(length > 0 && request.len() < 16 * 1024);
+                request.extend_from_slice(&chunk[..length]);
+            }
+            assert!(String::from_utf8(request).unwrap().starts_with(
+                "GET http://127.0.0.1:9/proxy-probe HTTP/1.1\r\n"
+            ));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc").unwrap();
+        });
+        let mut client = CurlDav {
+            base: "http://127.0.0.1:9/".into(),
+            authorization: basic_auth("a@example.com", "secret").unwrap(),
+            scratch: std::env::temp_dir(),
+            proxy: Some(format!("http://127.0.0.1:{port}")),
+        };
+        let response = client.request("GET", "proxy-probe", None, false).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"abc");
         server.join().unwrap();
     }
 }

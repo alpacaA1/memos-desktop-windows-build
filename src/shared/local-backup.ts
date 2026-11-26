@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
+import { getAllRecordLists } from './local-record-store'
 import { getPlanItems, getPlanTags, getSavedMemos, getTodoItems } from './settings'
 import { getPlanPhoto, listPlanPhotos, type PlanPhotoInfo } from './plan-photos'
+import { usesNativeRecordStore } from './storage-adapter'
 import type { PlanItem, PlanTag, SavedMemoEntry, TodoItem } from './types'
 
 const PHOTO_CHUNK_BYTES = 256 * 1024
@@ -33,6 +35,10 @@ export interface LocalDataInventory {
 }
 
 async function readRecords(): Promise<BackupRecords> {
+  if (usesNativeRecordStore()) {
+    const [records, photos] = await Promise.all([getAllRecordLists(), listPlanPhotos()])
+    return { ...records, photos }
+  }
   const [savedMemos, todoItems, planItems, planTags, photos] = await Promise.all([
     getSavedMemos(), getTodoItems(), getPlanItems(), getPlanTags(), listPlanPhotos(),
   ])
@@ -42,8 +48,12 @@ async function readRecords(): Promise<BackupRecords> {
 function summarize(records: BackupRecords, markdown: LocalMemoFileInfo[]): LocalDataInventory {
   const markdownNames = new Set(markdown.map((file) => file.filename))
   const photoIds = new Set(records.photos.map((photo) => photo.id))
-  const missingPhotoIds = [...new Set(records.planItems.flatMap((item) => item.photoIds || []))]
-    .filter((id) => !photoIds.has(id))
+  const missingPhotoIds = [
+    ...new Set([
+      ...records.planItems.flatMap((item) => item.photoIds || []),
+      ...records.savedMemos.flatMap((item) => item.photoIds || []),
+    ]),
+  ].filter((id) => !photoIds.has(id))
   return {
     memoListCount: records.savedMemos.length,
     markdownCount: markdown.length,
@@ -65,7 +75,7 @@ export async function getLocalDataInventory(dir?: string): Promise<LocalDataInve
   return summarize(records, markdown)
 }
 
-export async function createLocalBackup(dir?: string): Promise<{ path: string; inventory: LocalDataInventory }> {
+export async function createLocalBackup(dir?: string): Promise<{ path: string; backupId: string; inventory: LocalDataInventory }> {
   return createBackupFromReader(dir, readRecords)
 }
 

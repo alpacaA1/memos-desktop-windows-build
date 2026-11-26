@@ -131,6 +131,61 @@ pub(crate) fn sync_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Publish an already-synced temporary file to `target` without overwriting an existing file.
+/// Android SELinux blocks `link(2)` on app data files, so Android uses `SYS_renameat2` (`RENAME_NOREPLACE`).
+pub(crate) fn link_or_publish_new(temporary: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let result = fs::hard_link(temporary, target);
+        let _ = fs::remove_file(temporary);
+        result
+    }
+    #[cfg(target_os = "android")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(temporary.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "路径无效"))?;
+        let to = std::ffi::CString::new(target.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "路径无效"))?;
+        #[cfg(target_arch = "aarch64")]
+        const SYS_RENAMEAT2: std::ffi::c_long = 276;
+        #[cfg(target_arch = "x86_64")]
+        const SYS_RENAMEAT2: std::ffi::c_long = 316;
+        #[cfg(target_arch = "arm")]
+        const SYS_RENAMEAT2: std::ffi::c_long = 382;
+        #[cfg(target_arch = "x86")]
+        const SYS_RENAMEAT2: std::ffi::c_long = 353;
+        extern "C" {
+            fn syscall(num: std::ffi::c_long, ...) -> std::ffi::c_long;
+        }
+        let rc = unsafe {
+            syscall(
+                SYS_RENAMEAT2,
+                -100_i32,
+                from.as_ptr(),
+                -100_i32,
+                to.as_ptr(),
+                1_u32,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(22 | 38 | 95)) {
+            if fs::symlink_metadata(target).is_ok() {
+                let _ = fs::remove_file(temporary);
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            let result = fs::rename(temporary, target);
+            let _ = fs::remove_file(temporary);
+            return result;
+        }
+        let _ = fs::remove_file(temporary);
+        Err(error)
+    }
+}
+
 // Hex encoding preserves case-sensitive IDs on Windows and avoids reserved device names.
 fn key(id: &str) -> Result<String, String> {
     if !crate::safe_backup_name(id) {
@@ -588,7 +643,7 @@ fn finish_at(root: &Path, upload_id: &str, expected_checksum: &str) -> Result<Ph
     Ok(info)
 }
 
-fn import_backup_at(root: &Path, backups: &Path, backup_id: &str) -> Result<(), String> {
+pub(crate) fn import_backup_at(root: &Path, backups: &Path, backup_id: &str) -> Result<(), String> {
     if store_at(root)?.migrated {
         return Ok(());
     }
@@ -678,7 +733,7 @@ fn import_backup_at(root: &Path, backups: &Path, backup_id: &str) -> Result<(), 
         &temporary,
         &serde_json::to_vec(&migration).map_err(|error| error.to_string())?,
     )?;
-    fs::hard_link(temporary, root.join("migration.json")).map_err(|error| error.to_string())?;
+    link_or_publish_new(&temporary, &root.join("migration.json")).map_err(|error| error.to_string())?;
     sync_dir(root)?;
     if let Some(parent) = root.parent() {
         sync_dir(parent)?;
@@ -751,7 +806,7 @@ pub async fn read_local_photo_info(
 
 pub(crate) fn ensure_references(root: &Path, drafts: &[serde_json::Value]) -> Result<(), String> {
     for draft in drafts {
-        if draft["kind"] != "plan" || draft["operation"] != "put" {
+        if !matches!(draft["kind"].as_str(), Some("plan" | "memo")) || draft["operation"] != "put" {
             continue;
         }
         if let Some(ids) = draft["value"]["photoIds"].as_array() {

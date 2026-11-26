@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { DesktopApp } from './DesktopApp'
 import { MainInterface } from './MainInterface'
+import { ReturnApp } from './ReturnApp'
 import { initTheme } from '../shared/theme'
 import { startPeriodicBackup } from '../shared/periodic-backup'
 import { startAutoWebDavSync } from '../shared/auto-webdav-sync'
@@ -13,15 +14,21 @@ import '../styles/settings-interface.css'
 import '../styles/todo-interface.css'
 import '../styles/pickers.css'
 import '../styles/plan-interface.css'
+import '../styles/return-interface.css'
+import '../styles/record-tools.css'
 
 const rootElement = document.getElementById('root')
 if (rootElement) {
-  startPeriodicBackup()
-  startAutoWebDavSync()
+  const view = new URLSearchParams(window.location.search).get('view')
+  const captureView = view === 'return-capture'
+  if (!captureView) {
+    startPeriodicBackup()
+    startAutoWebDavSync()
+  }
   ReactDOM.createRoot(rootElement).render(
     <React.StrictMode>
-      {new URLSearchParams(window.location.search).get('view') === 'library'
-        ? <MainInterface />
+      {captureView ? <ReturnApp capture /> : view === 'library' || view === 'return'
+        ? <MainInterface initialPage={view === 'return' || new URLSearchParams(window.location.search).get('page') === 'return' ? 'return' : undefined} />
         : <DesktopApp />}
     </React.StrictMode>,
   )

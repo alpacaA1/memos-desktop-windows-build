@@ -66,6 +66,15 @@ const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2
   && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
 const timestamp = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value))
 
+const validFolderPath = (value: unknown): boolean =>
+  typeof value === 'string'
+  && value.length > 0
+  && !/[\\\x00]/.test(value)
+  && value.split('/').every((segment) => {
+    const trimmed = segment.trim()
+    return trimmed.length > 0 && trimmed !== '.' && trimmed !== '..'
+  })
+
 function validRecord(kind: SyncRecordKind, value: Record<string, unknown>): boolean {
   const optionalStrings = ['sourceTitle', 'sourceUrl', 'sha'].every((key) => value[key] === undefined || typeof value[key] === 'string')
   if (!optionalStrings) return false
@@ -73,6 +82,9 @@ function validRecord(kind: SyncRecordKind, value: Record<string, unknown>): bool
     return typeof value.path === 'string' && /^[^/\\\x00]+\.md$/.test(value.path) && value.path !== '..md'
       && typeof value.body === 'string' && strings(value.tags) && timestamp(value.savedAt)
       && (value.updatedAt === undefined || timestamp(value.updatedAt))
+      && (value.pinned === undefined || typeof value.pinned === 'boolean')
+      && (value.folder === undefined || validFolderPath(value.folder))
+      && (value.photoIds === undefined || (Array.isArray(value.photoIds) && value.photoIds.every(safeId)))
   }
   if (kind === 'todo') {
     return typeof value.text === 'string' && (value.date === '' || date(value.date)) && typeof value.completed === 'boolean'

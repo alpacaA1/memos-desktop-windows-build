@@ -18,16 +18,17 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
-    host: '127.0.0.1',
+    host: process.env.TAURI_DEV_HOST || '127.0.0.1',
   },
   build: {
     outDir: 'dist-desktop',
     emptyOutDir: true,
     target: 'esnext',
-    minify: false,
+    minify: 'esbuild',
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
+        mobile: resolve(__dirname, 'mobile.html'),
       },
     },
   },

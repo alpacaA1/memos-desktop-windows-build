@@ -1,19 +1,25 @@
 {
   "name": "memos-desktop",
-  "version": "0.1.0",
+  "version": "0.2.31",
   "private": true,
   "type": "module",
   "scripts": {
+    "tauri": "tauri",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "sync:check": "node scripts/webdav-phase0.mjs"
+    "sync:check": "node scripts/webdav-phase0.mjs",
+    "android:init": "node scripts/android.mjs init",
+    "android": "node scripts/android.mjs dev",
+    "android:build": "node scripts/android.mjs build",
+    "android:build:release": "node scripts/android.mjs release"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
+    "mermaid": "^12.3.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

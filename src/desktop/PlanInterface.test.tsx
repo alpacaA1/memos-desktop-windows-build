@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PlanInterface } from './PlanInterface'
+import * as settings from '../shared/settings'
 
 // @ts-expect-error React test environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -14,7 +15,7 @@ const photoMocks = vi.hoisted(() => ({
 
 vi.mock('../shared/plan-photos', () => ({
   savePlanPhoto: photoMocks.save,
-  getPlanPhoto: photoMocks.get,
+  getPlanPhotoForDisplay: photoMocks.get,
   deletePlanPhoto: photoMocks.remove,
 }))
 
@@ -48,6 +49,34 @@ describe('PlanInterface', () => {
     await act(async () => root.unmount())
     container.remove()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('opens a linked Plan directly, toggles its Todo durably and navigates to the task', async () => {
+    localStorage.setItem('memos_plan_items', JSON.stringify([{ ...savedPlan, tagIds: [] }]))
+    await settings.addTodoItem({ id: 'todo-linked', text: '订票', date: '', completed: false, planId: 'plan-1', createdAt: '2026-01-01', updatedAt: '2026-01-01' })
+    const openTodo = vi.fn()
+    const message = vi.fn()
+    await act(async () => root.render(<PlanInterface query="" initialPlanId="plan-1" onOpenTodo={openTodo} onMessage={message} />))
+    expect(container.querySelector('h1')?.textContent).toBe('去青木咖啡')
+    expect(container.querySelector('.plan-linked-todo time')?.textContent).toBe('待安排')
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="完成 订票"]')!.click())
+    expect((await settings.getTodoItems())[0]).toMatchObject({ completed: true, planId: 'plan-1', date: '' })
+    vi.spyOn(settings, 'updateTodoItem').mockRejectedValueOnce(new Error('disk failed'))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="重新打开 订票"]')!.click())
+    expect(message).toHaveBeenCalledWith('Todo 状态保存失败，请重试')
+    expect(container.querySelector('.plan-linked-status')?.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="重新打开 订票"]')!.click())
+    expect((await settings.getTodoItems())[0].completed).toBe(false)
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="在 Todo 中打开 订票"]')!.click())
+    expect(openTodo).toHaveBeenCalledWith('todo-linked')
+  })
+
+  it('reports a deleted linked Plan instead of opening an unrelated record', async () => {
+    const message = vi.fn()
+    await act(async () => root.render(<PlanInterface query="" initialPlanId="missing" onMessage={message} />))
+    expect(message).toHaveBeenCalledWith('关联 Plan 已不存在')
+    expect(container.querySelector('.plan-detail')).toBeNull()
   })
 
   it('shows the date before the companion on the right without a date type label', async () => {
@@ -61,7 +90,7 @@ describe('PlanInterface', () => {
     expect(row.querySelector('.plan-wanted-main')?.textContent).toContain('电影')
     expect(row.querySelector('.plan-wanted-main')?.textContent).not.toContain('活动日期')
     expect([...row.querySelectorAll('.plan-wanted-trailing > span')].map((span) => span.textContent))
-      .toEqual(['10月4日', '结伴', '›'])
+      .toEqual(['10月4日', '结伴'])
   })
 
   it('creates a compact intention, then preserves it as an editable done record', async () => {
@@ -178,6 +207,20 @@ describe('PlanInterface', () => {
     expect(JSON.parse(localStorage.getItem('memos_plan_items') || '[]')[0].photoIds).toEqual(['photo-1'])
     await act(async () => (container.querySelector('.plan-back') as HTMLButtonElement).click())
     expect(container.querySelector('.plan-gallery-item img')?.getAttribute('src')).toBe('blob:test-photo')
+    expect(photoMocks.get).toHaveBeenCalledWith('photo-1', true)
+    expect(photoMocks.get).toHaveBeenCalledWith('photo-1', false)
+  })
+
+  it('shows a retry action when a detail photo cannot be read', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:retry'), revokeObjectURL: vi.fn() }))
+    localStorage.setItem('memos_plan_items', JSON.stringify([{ ...savedPlan, completed: true, photoIds: ['photo-1'] }]))
+    await act(async () => root.render(<PlanInterface query="" onMessage={vi.fn()} />))
+    await act(async () => (container.querySelector('#plan-done-tab') as HTMLButtonElement).click())
+    photoMocks.get.mockRejectedValueOnce(new Error('暂时不可读'))
+    await act(async () => (container.querySelector('.plan-gallery-item') as HTMLButtonElement).click())
+    expect(container.querySelector('[aria-label="照片加载失败"]')).not.toBeNull()
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '重新加载')!.click())
+    expect(container.querySelector('.plan-detail-photo img')?.getAttribute('src')).toBe('blob:retry')
   })
 
   it('removes a memory photo directly from its detail view', async () => {

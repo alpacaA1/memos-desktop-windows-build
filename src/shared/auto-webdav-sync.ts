@@ -1,9 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 import { getSettings } from './settings'
 import { usesNativeRecordStore } from './storage-adapter'
-import { syncWebDavOnce } from './webdav-sync'
+import { getSyncProvider } from './sync-provider'
+import { syncCloudflareOnce, syncWebDavOnce } from './webdav-sync'
 
-export const AUTO_SYNC_STATUS_KEY = 'memos_webdav_auto_sync_status'
+import { publishSyncStatus as publish } from './sync-status'
+export { AUTO_SYNC_STATUS_KEY, getAutoSyncStatus } from './sync-status'
+export type { AutoSyncStatus } from './sync-status'
 export const AUTO_SYNC_SETTINGS_KEY = 'memos_webdav_auto_sync_settings_changed'
 const AUTO_SYNC_PREFERENCES_KEY = 'memos_webdav_auto_sync_preferences'
 
@@ -37,12 +40,6 @@ export function saveAutoSyncPreferences(value: AutoSyncPreferences): void {
 }
 
 interface CredentialStatus { configured: boolean; username: string | null }
-export interface AutoSyncStatus {
-  state: 'off' | 'running' | 'ok' | 'error' | 'auth'
-  at: number
-  detail: string
-}
-
 let started = false
 let running = false
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -50,18 +47,6 @@ let lastAttempt = 0
 let authBlocked = false
 let retryNotBefore = 0
 let queued = false
-
-export function getAutoSyncStatus(): AutoSyncStatus | null {
-  try {
-    const value = JSON.parse(localStorage.getItem(AUTO_SYNC_STATUS_KEY) || 'null') as AutoSyncStatus | null
-    return value && ['off', 'running', 'ok', 'error', 'auth'].includes(value.state) ? value : null
-  } catch { return null }
-}
-
-function publish(status: AutoSyncStatus): void {
-  try { localStorage.setItem(AUTO_SYNC_STATUS_KEY, JSON.stringify(status)) } catch { /* Native data remains authoritative. */ }
-  window.dispatchEvent(new Event('memos_auto_sync_status'))
-}
 
 function schedule(delay: number): void {
   if (timer) clearTimeout(timer)
@@ -73,7 +58,9 @@ async function run(): Promise<void> {
   running = true
   lastAttempt = Date.now()
   try {
-    const status = await invoke<CredentialStatus>('get_webdav_credential_status')
+    const provider = getSyncProvider()
+    const statusCommand = provider === 'cloudflare' ? 'get_cloudflare_credential_status' : 'get_webdav_credential_status'
+    const status = await invoke<CredentialStatus>(statusCommand)
     if (!status.configured) {
       publish({ state: 'off', at: Date.now(), detail: '自动同步未开启' })
       schedule(5 * 60_000)
@@ -81,21 +68,24 @@ async function run(): Promise<void> {
     }
     publish({ state: 'running', at: Date.now(), detail: '正在同步' })
     const settings = await getSettings()
-    const result = await syncWebDavOnce(undefined, undefined, settings.localMemosDir)
+    const result = provider === 'cloudflare'
+      ? await syncCloudflareOnce(undefined, undefined, settings.localMemosDir)
+      : await syncWebDavOnce(undefined, undefined, settings.localMemosDir)
     retryNotBefore = 0
     const detail = result.markdownFailures
       ? `${result.markdownFailures} 个 Markdown 副本未写入，请手动核对`
       : result.conflicts ? `已保留 ${result.conflicts} 条并发修改副本，请核对`
         : result.remaining ? `仍有 ${result.remaining} 条待上传，将继续同步`
-          : `已上传 ${result.uploaded} 条，已拉取 ${result.imported} 条`
-    publish({ state: result.markdownFailures ? 'error' : 'ok', at: Date.now(), detail })
+          : !result.uploaded && !result.imported ? '云端已是最新，无新增变更' : `已上传 ${result.uploaded} 条，已拉取 ${result.imported} 条`
+    publish({ state: result.markdownFailures ? 'error' : 'ok', at: Date.now(), detail,
+      lastSuccessAt: !result.remaining && !result.markdownFailures ? Date.now() : undefined })
     const preferences = getAutoSyncPreferences()
     schedule(result.remaining
       ? Math.max(60_000, preferences.minIntervalSeconds * 1_000)
       : preferences.remotePollMinutes * 60_000)
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    const auth = /HTTP 401|账号或应用密码无效|系统凭据/.test(detail)
+    const auth = /HTTP 401|账号或应用密码无效|Token 无效|同步认证失败|系统凭据/.test(detail)
     authBlocked = auth
     retryNotBefore = Date.now() + (/HTTP 429/.test(detail) ? 30 : 5) * 60_000
     publish({ state: auth ? 'auth' : 'error', at: Date.now(), detail })
@@ -120,7 +110,11 @@ export function startAutoWebDavSync(): void {
   started = true
   schedule(15_000)
   window.addEventListener('online', () => requestSoon(3_000))
-  window.addEventListener('focus', () => requestSoon(3_000))
+  window.addEventListener('focus', () => {
+    const focusCooldown = Math.max(getAutoSyncPreferences().minIntervalSeconds * 1_000, 3 * 60_000)
+    if (lastAttempt && Date.now() - lastAttempt < focusCooldown) return
+    requestSoon(3_000)
+  })
   window.addEventListener('memos_local_record_changed', () => requestSoon(5_000))
   window.addEventListener('storage', (event) => {
     if (event.key === AUTO_SYNC_SETTINGS_KEY) {

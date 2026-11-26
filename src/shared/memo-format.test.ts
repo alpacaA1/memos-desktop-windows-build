@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { generateMemoFilename, formatISODate, formatMemo, generateCommitMessage } from './memo-format'
+import {
+  buildMemoExportFiles,
+  formatISODate,
+  formatMemo,
+  generateCommitMessage,
+  generateMemoFilename,
+  sanitizeExportSegment,
+} from './memo-format'
 
 describe('generateMemoFilename', () => {
   it('should generate YYYY-MM-DD-HHmmss.md format', () => {
@@ -67,6 +74,32 @@ describe('formatMemo', () => {
 
     expect(result).toContain('sourceTitle: "Page \\"with\\" quotes"')
   })
+
+  it('should include pinned: true in frontmatter when memo is pinned', () => {
+    const result = formatMemo(
+      {
+        body: 'Pinned memo',
+        tags: ['top'],
+        pinned: true,
+      },
+      new Date(2026, 5, 30, 14, 20, 0),
+    )
+
+    expect(result).toContain('pinned: true')
+  })
+
+  it('should include folder in frontmatter when memo belongs to a folder', () => {
+    const result = formatMemo(
+      {
+        body: 'Folder memo',
+        tags: [],
+        folder: '技术笔记',
+      },
+      new Date(2026, 5, 30, 14, 20, 0),
+    )
+
+    expect(result).toContain('folder: "技术笔记"')
+  })
 })
 
 describe('generateCommitMessage', () => {
@@ -84,5 +117,60 @@ describe('generateCommitMessage', () => {
   it('should replace newlines with spaces', () => {
     const result = generateCommitMessage({ body: 'Line 1\nLine 2', tags: [] })
     expect(result).toBe('memo: Line 1 Line 2')
+  })
+})
+
+describe('sanitizeExportSegment & buildMemoExportFiles', () => {
+  it('sanitizes unsafe path characters, dots, and Windows reserved names', () => {
+    expect(sanitizeExportSegment('11.18 周三')).toBe('11.18 周三')
+    expect(sanitizeExportSegment('foo/bar:baz?*"<>|')).toBe('foo-bar-baz-')
+    expect(sanitizeExportSegment('...')).toBe('无标题')
+    expect(sanitizeExportSegment('CON')).toBe('CON_')
+    expect(sanitizeExportSegment('nul.txt')).toBe('nul.txt_')
+  })
+
+  it('builds nested folder/title.md export paths with case-insensitive deduplication', () => {
+    const files = buildMemoExportFiles([
+      {
+        id: 'm1',
+        path: '2026-11-18-111939.md',
+        body: '# 11.18 周三\n正文 A',
+        folder: 'Daily/11月/11月 W3',
+        tags: [],
+        savedAt: '2026-11-18T11:19:39.000Z',
+      },
+      {
+        id: 'm2',
+        path: '2026-11-18-120000.md',
+        body: '11.18 周三\n正文 B',
+        folder: 'Daily/11月/11月 W3',
+        tags: [],
+        savedAt: '2026-11-18T12:00:00.000Z',
+      },
+      {
+        id: 'm3',
+        path: '2026-11-19-154841.md',
+        body: 'Letter\nHello',
+        folder: 'Notes',
+        tags: [],
+        savedAt: '2026-11-19T15:48:41.000Z',
+      },
+      {
+        id: 'm4',
+        path: '2026-11-20-165916.md',
+        body: '随手记一条\n根目录内容',
+        tags: [],
+        savedAt: '2026-11-20T16:59:16.000Z',
+      },
+    ])
+
+    expect(files.map((f) => f.filename)).toEqual([
+      'Daily/11月/11月 W3/11.18 周三.md',
+      'Daily/11月/11月 W3/11.18 周三-2.md',
+      'Notes/Letter.md',
+      '随手记一条.md',
+    ])
+    expect(files[0].content).toContain('folder: "Daily/11月/11月 W3"')
+    expect(files[0].content).toContain('# 11.18 周三')
   })
 })

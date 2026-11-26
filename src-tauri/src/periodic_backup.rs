@@ -260,6 +260,18 @@ fn snapshot_at(
             }
         }
     }
+    for memo in snapshot["savedMemos"]
+        .as_array()
+        .ok_or("快照 Memo 格式无效")?
+    {
+        if let Some(ids) = memo.get("photoIds").and_then(serde_json::Value::as_array) {
+            for id in ids {
+                if !by_id.contains(id.as_str().ok_or("快照照片 ID 无效")?) {
+                    return Err("自动快照缺少关联原图".into());
+                }
+            }
+        }
+    }
     let created_at = iso_time(seconds);
     snapshot["format"] = "memos-local-backup-v1".into();
     snapshot["createdAt"] = created_at.clone().into();

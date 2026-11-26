@@ -1,13 +1,18 @@
 import { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { consumeCapturedSelection } from '../shared/settings'
-import { handleEditorKey } from './editor-shortcuts'
+import { handleEditorKey, scrollTextareaCaretIntoView } from './editor-shortcuts'
 import { generateMemoFilename } from '../shared/memo-format'
 import type {
   CaptureMode,
   SavedMemoEntry,
   TodoItem,
 } from '../shared/types'
-import { addSavedMemo, addTodoItem } from '../shared/settings'
+import {
+  addSavedMemo,
+  addTodoItem,
+  getMemoFolders,
+  saveMemoFolders,
+} from '../shared/settings'
 
 interface MemoEditorProps {
   mode: CaptureMode
@@ -36,6 +41,7 @@ function createEditorHistory(): EditorHistory {
 }
 
 const ACTIVE_MEMO_DRAFT_KEY = 'memos_active_memo_draft'
+const ACTIVE_TODO_DRAFT_KEY = 'memos_active_todo_draft'
 
 interface ActiveMemoDraft {
   id: string
@@ -77,7 +83,9 @@ function createId(): string {
 export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft = false }: MemoEditorProps) {
   const [initialDraft] = useState(() => persistDraft ? readActiveMemoDraft() : null)
   const [memoBody, setMemoBody] = useState(initialDraft?.body || '')
-  const [todoBody, setTodoBody] = useState('')
+  const [todoBody, setTodoBody] = useState(() => {
+    try { return persistDraft ? localStorage.getItem(ACTIVE_TODO_DRAFT_KEY) || '' : '' } catch { return '' }
+  })
   const body = mode === 'memo' ? memoBody : todoBody
   const setBody = mode === 'memo' ? setMemoBody : setTodoBody
   const [pageTitle, setPageTitle] = useState(initialDraft?.pageTitle || '')
@@ -94,6 +102,7 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
   const currentMemoIdRef = useRef<string | null>(initialDraft?.id || null)
   const currentMemoPathRef = useRef<string | null>(initialDraft?.path || null)
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isComposingRef = useRef(false)
 
   const memoBodyRef = useRef(memoBody)
   memoBodyRef.current = memoBody
@@ -162,6 +171,14 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
   }, [memoBody, pageTitle, pageUrl, mode, persistDraft])
 
   useEffect(() => {
+    if (!persistDraft) return
+    try {
+      if (todoBody) localStorage.setItem(ACTIVE_TODO_DRAFT_KEY, todoBody)
+      else localStorage.removeItem(ACTIVE_TODO_DRAFT_KEY)
+    } catch { onError('Todo 草稿暂时无法保留，请及时完成记录') }
+  }, [todoBody, persistDraft])
+
+  useEffect(() => {
     setSaveState('idle')
   }, [mode])
 
@@ -171,6 +188,7 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
         pendingSelectionRef.current.start,
         pendingSelectionRef.current.end,
       )
+      scrollTextareaCaretIntoView(textareaRef.current)
       pendingSelectionRef.current = null
     }
   })
@@ -235,11 +253,13 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
       currentMemoPathRef.current = memoPath
     }
 
+    const defaultFolder = '其他'
     const entry: SavedMemoEntry = {
       id: memoId,
       path: memoPath || generateMemoFilename(now),
       body: trimmed,
       tags: [],
+      folder: defaultFolder,
       ...(pageTitleRef.current ? { sourceTitle: pageTitleRef.current } : {}),
       ...(pageUrlRef.current ? { sourceUrl: pageUrlRef.current } : {}),
       savedAt: nowIso,
@@ -248,8 +268,12 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
 
     try {
       const saved = await addSavedMemo(entry)
+      const currentFolders = await getMemoFolders().catch((): string[] => [])
+      if (!currentFolders.includes(defaultFolder)) {
+        await saveMemoFolders([...currentFolders, defaultFolder]).catch(() => {})
+      }
       setSaveState('saved')
-      setTimeout(() => setSaveState('idle'), 2000)
+      setTimeout(() => setSaveState((prev) => prev === 'saved' ? 'idle' : prev), 2000)
       return saved
     } catch (err) {
       setSaveState('idle')
@@ -265,6 +289,7 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
     autoSaveTimerRef.current = setTimeout(() => {
       autoSaveTimerRef.current = null
+      if (isComposingRef.current) return
       void saveMemoLocally(memoBodyRef.current)
     }, 3000)
 
@@ -327,6 +352,10 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+      return
+    }
+
     if (e.metaKey || e.ctrlKey) {
       const key = e.key.toLowerCase()
       if (key === 'z' || key === 'y') {
@@ -365,6 +394,7 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
       setBody(result.nextValue)
       textarea.value = result.nextValue
       textarea.setSelectionRange(result.nextStart, result.nextEnd)
+      scrollTextareaCaretIntoView(textarea)
     }
   }
 
@@ -386,6 +416,16 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
           placeholder={mode === 'todo' ? '记录新的 Todo…' : '写点什么…'}
           aria-label={mode === 'todo' ? '待办内容' : 'Memo 内容'}
           value={body}
+          onCompositionStart={() => {
+            isComposingRef.current = true
+          }}
+          onCompositionEnd={(e) => {
+            isComposingRef.current = false
+            const nextVal = e.currentTarget.value
+            if (nextVal !== body) {
+              setBody(nextVal)
+            }
+          }}
           onBeforeInput={(e) => {
             const textarea = e.currentTarget
             beforeInputSelectionRef.current = { start: textarea.selectionStart, end: textarea.selectionEnd }
@@ -401,7 +441,7 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
             }
             beforeInputSelectionRef.current = null
             setBody(e.target.value)
-            if (mode === 'memo') {
+            if (mode === 'memo' && saveState !== 'idle') {
               setSaveState('idle')
             }
           }}
@@ -413,7 +453,7 @@ export function MemoEditor({ mode, onSaved, onTodoSaved, onError, persistDraft =
         )}
 
         <div className="memo-actions">
-          {!persistDraft && <span className="memo-shortcut-hint">
+          {(mode === 'todo' || !persistDraft) && <span className="memo-shortcut-hint">
             {mode === 'todo'
               ? '↵ 快速添加'
               : `${typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '') ? '⌘' : 'Ctrl'} ↵ 保存`}

@@ -26,6 +26,8 @@ export async function setStoredTheme(theme: Theme): Promise<void> {
 export function applyTheme(theme: Theme): void {
   if (typeof document === 'undefined') return
   document.documentElement.dataset.theme = theme
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (meta) meta.content = theme === 'dark' ? '#1E1D1B' : '#FDFCF9'
 }
 
 /** 读取当前已应用的主题 */

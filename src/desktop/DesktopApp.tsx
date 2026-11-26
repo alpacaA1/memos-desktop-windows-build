@@ -14,6 +14,8 @@ import type {
   SavedMemoEntry,
 } from '../shared/types'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { usesNativeRecordStore } from '../shared/storage-adapter'
 import { DeleteConfirmation } from './DeleteConfirmation'
 import { deleteMemoWithLocalFile } from './delete-memo'
 
@@ -43,6 +45,19 @@ export function DesktopApp() {
   const [expanded, setExpanded] = useState(true)
   const autostartInitialized = useRef(false)
   const [captureMode, setCaptureMode] = useState<CaptureMode>('memo')
+  useEffect(() => {
+    if (!usesNativeRecordStore()) return
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void listen<CaptureMode>('memos_capture_shortcut', (event) => {
+      if (event.payload !== 'memo' && event.payload !== 'todo') return
+      setCaptureMode(event.payload); setExpanded(true); setShowHistory(false)
+      void invoke('set_panel_state', { expanded: true }).then(() => {
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.memo-editor textarea, .todo-input, textarea')?.focus())
+      }).catch(() => setStatusMessage({ type: 'error', text: '浮窗展开失败，请重新打开' }))
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop }).catch(() => setStatusMessage({ type: 'error', text: '全局快捷键监听失败，请重启应用' }))
+    return () => { disposed = true; unlisten?.() }
+  }, [])
   const [savedMemos, setSavedMemos] = useState<SavedMemoEntry[]>([])
   const [memoToDelete, setMemoToDelete] = useState<SavedMemoEntry | null>(null)
   const [deletingMemoPath, setDeletingMemoPath] = useState<string | null>(null)
@@ -158,6 +173,7 @@ export function DesktopApp() {
       {
         body: entry.body,
         tags: entry.tags,
+        folder: entry.folder,
         sourceTitle: entry.sourceTitle,
         sourceUrl: entry.sourceUrl,
       },

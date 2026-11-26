@@ -2,12 +2,18 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MainInterface } from './MainInterface'
+import * as recordStore from '../shared/local-record-store'
+import * as settings from '../shared/settings'
+import * as returnStore from '../shared/return-store'
+import * as planPhotos from '../shared/plan-photos'
 
 // @ts-expect-error React test environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const invokeMock = vi.fn().mockResolvedValue('/tmp/memo.md')
+const listenMock = vi.fn()
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeMock(...args) }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: (...args: unknown[]) => listenMock(...args) }))
 vi.mock('@tauri-apps/api/app', () => ({
   getVersion: () => Promise.resolve('0.1.0'),
   getTauriVersion: () => Promise.resolve('2.11.6'),
@@ -25,7 +31,9 @@ describe('MainInterface', () => {
 
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     invokeMock.mockClear()
+    listenMock.mockReset().mockResolvedValue(vi.fn())
     invokeMock.mockImplementation(async (cmd: string, args?: { enabled?: boolean }) => {
       if (cmd === 'get_autostart_enabled') return false
       if (cmd === 'set_autostart_enabled') return args?.enabled
@@ -43,6 +51,193 @@ describe('MainInterface', () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+    vi.restoreAllMocks()
+  })
+
+  it('retains skipped Markdown writes across another successful batch and retries the latest record', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+    const entries = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    vi.spyOn(settings, 'getSavedMemos').mockImplementation(async () => structuredClone(entries))
+    vi.spyOn(recordStore, 'getMemoConflicts').mockResolvedValue([])
+    vi.spyOn(recordStore, 'getRecordConflicts').mockResolvedValue([])
+    vi.spyOn(settings, 'addTagsToMemos').mockImplementation(async (selected) => entries.filter((entry: { path: string }) => selected.some((item) => item.path === entry.path)))
+    let skipFirst = true
+    invokeMock.mockImplementation(async (command: string, args?: { filename: string }) => command === 'save_local_memo'
+      ? args?.filename === 'one.md' && skipFirst ? null : '/saved.md' : command === 'list_pending_sync_changes' ? [] : { configured: false })
+    await act(async () => root.render(<MainInterface />))
+    const firstRow = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      firstRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 100 }))
+    })
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('多选'))!.click())
+    const checkbox = (name: string) => container.querySelector<HTMLInputElement>(`[aria-label="选择 Memo：${name}"]`)!
+    expect(checkbox('会议记录').checked).toBe(true)
+    await act(async () => typeInto(container.querySelector<HTMLInputElement>('[aria-label="批量添加标签"]')!, '项目'))
+    const add = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '添加标签')!
+    await act(async () => add().click())
+    expect(container.textContent).toContain('1 个 Markdown 副本待写入')
+    await act(async () => { checkbox('会议记录').click(); checkbox('个人想法').click() })
+    await act(async () => add().click())
+    expect(container.textContent).toContain('1 个 Markdown 副本待写入')
+    skipFirst = false; entries[0].body = '会议记录\n其他窗口的新正文'
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '重试副本写入')!.click())
+    expect(container.textContent).not.toContain('个 Markdown 副本待写入')
+    expect(invokeMock).toHaveBeenLastCalledWith('save_local_memo', expect.objectContaining({ record: expect.objectContaining({ body: '会议记录\n其他窗口的新正文' }) }))
+  })
+
+  it('navigates between a Plan and its Todo, clears search and persists completion', async () => {
+    localStorage.setItem('memos_plan_items', JSON.stringify([{ id: 'plan-linked', title: '周末音乐会', note: '', companion: 'undecided', completed: false, reflection: '', photoIds: [], tagIds: [], createdAt: '2026-01-01', updatedAt: '2026-01-01' }]))
+    localStorage.setItem('memos_todo_items', JSON.stringify([{ id: 'todo-linked', text: '购买门票', date: '2020-01-01', completed: false, planId: 'plan-linked', createdAt: '2020-01-01', updatedAt: '2020-01-01' }]))
+    await act(async () => root.render(<MainInterface />))
+    const tab = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')].find((button) => button.textContent === name)!
+    await act(async () => tab('Plan').click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.plan-wanted-item')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="在 Todo 中打开 购买门票"]')!.click())
+    expect(container.querySelector<HTMLTextAreaElement>('.todo-editor-text')?.value).toBe('购买门票')
+    await act(async () => container.querySelector<HTMLButtonElement>('.todo-editor-cancel')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="查看 购买门票 的关联 Plan"]')!.click())
+    expect(container.querySelector('.plan-detail h1')?.textContent).toBe('周末音乐会')
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="完成 购买门票"]')!.click())
+    expect(JSON.parse(localStorage.getItem('memos_todo_items')!)[0].completed).toBe(true)
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="在 Todo 中打开 购买门票"]')!.click())
+    expect(container.querySelector('.todo-editor-status')?.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('searches across modules and repeatedly reopens the same Todo across weeks', async () => {
+    localStorage.setItem('memos_todo_items', JSON.stringify([{ id: 'search-todo', text: '统一搜索门票', date: '2020-01-01', completed: false, createdAt: '2020-01-01T00:00:00Z', updatedAt: '2020-01-01T00:00:00Z' }]))
+    await act(async () => root.render(<MainInterface />))
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })))
+      const search = container.querySelector<HTMLInputElement>('[aria-label="搜索所有记录"]')!
+      expect(search).not.toBeNull()
+      await act(async () => typeInto(search, '门票'))
+      expect(container.querySelectorAll('.record-tools-row')).toHaveLength(1)
+      await act(async () => container.querySelector<HTMLButtonElement>('.record-tools-row')!.click())
+      expect(container.querySelector<HTMLTextAreaElement>('.todo-editor-text')?.value).toBe('统一搜索门票')
+      expect(container.querySelector('.record-tools-page')).toBeNull()
+      await act(async () => container.querySelector<HTMLButtonElement>('.todo-editor-cancel')!.click())
+    }
+  })
+
+  it('protects shortcut drafts on navigation and saves them through the settings footer', async () => {
+    const defaults = { memo: { code: 'KeyM', ctrl: false, alt: false, shift: true, meta: true }, todo: { code: 'KeyT', ctrl: false, alt: false, shift: true, meta: true } }
+    const shortcutStatus = { memo: true, todo: true, detail: '快捷键已就绪', platform: 'macos', editable: true, defaults, config: defaults }
+    let complete!: (value: typeof shortcutStatus) => void
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_capture_shortcut_status') return shortcutStatus
+      if (command === 'set_capture_shortcuts') return new Promise((resolve) => { complete = resolve })
+      if (command === 'get_autostart_enabled') return false
+      return null
+    })
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-settings-trigger')!.click())
+    const recorder = container.querySelector<HTMLButtonElement>('[aria-label="录入 Memo 快捷键"]')!
+    await act(async () => recorder.click())
+    await act(async () => recorder.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, altKey: true, bubbles: true, cancelable: true })))
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')[1].click())
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain('设置尚未保存')
+    await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions button')!.click())
+    expect(recorder.textContent).toBe('⌃⌥N')
+    await act(async () => container.querySelector('.main-settings-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    expect([...container.querySelectorAll<HTMLButtonElement>('.main-topbar button')].every((button) => button.disabled)).toBe(true)
+    const config = { ...defaults, memo: { code: 'KeyN', ctrl: true, alt: true, shift: false, meta: false } }
+    expect(invokeMock).toHaveBeenCalledWith('set_capture_shortcuts', { config })
+    await act(async () => complete({ ...shortcutStatus, config }))
+    expect(container.querySelector('.main-settings-footer')?.textContent).toContain('常规设置已保存')
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')[1].click())
+    expect(container.querySelector('.todo-workspace')).not.toBeNull()
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull()
+  })
+
+  it('opens record tools as a page and returns to the filtered Memo workspace', async () => {
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => typeInto(container.querySelector<HTMLInputElement>('.main-search input')!, '个人'))
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-record-tools-trigger')!.click())
+    expect(container.querySelector('.record-tools-page')).not.toBeNull()
+    expect(container.querySelector('.main-sidebar')).toBeNull()
+    expect(container.querySelector('.main-search')).toBeNull()
+    expect(container.querySelector('[role="dialog"], [aria-modal="true"]')).toBeNull()
+    expect(container.querySelector('.main-section-switch [aria-current="page"]')).toBeNull()
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.record-tools-tabs button')[2].click())
+    expect(container.textContent).toContain('回收站为空')
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')[0].click())
+    expect(container.querySelector('.record-tools-page')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('.main-search input')?.value).toBe('个人')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="查看此 Memo 历史版本"]')!.click())
+    expect(container.querySelector('.record-tools-tabs [aria-pressed="true"]')?.textContent).toBe('历史版本')
+  })
+
+  it('keeps the record page mounted while a restore is saving', async () => {
+    const now = '2026-10-09T01:00:00Z'
+    const todo = { id: 'restore-todo', text: '恢复任务', date: '', completed: false, createdAt: now, updatedAt: now }
+    vi.spyOn(recordStore, 'getRecordHistory').mockResolvedValue([{ kind: 'todo', recordId: todo.id, heads: ['delete-1'], deleted: true, conflicted: false, versions: [
+      { version: 1, deviceId: 'mac', sequence: 2, changeId: 'delete-1', kind: 'todo', recordId: todo.id, operation: 'delete', parents: ['put-1'] },
+      { version: 1, deviceId: 'mac', sequence: 1, changeId: 'put-1', kind: 'todo', recordId: todo.id, operation: 'put', value: todo, parents: [] },
+    ] }])
+    let completeSave!: (value: typeof todo) => void
+    vi.spyOn(recordStore, 'saveReviewedRecord').mockImplementation(() => new Promise((resolve) => { completeSave = resolve }))
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-record-tools-trigger')!.click())
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.record-tools-tabs button')[2].click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.record-tools-row')!.click())
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.record-tools-versions button')[1].click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.record-tools-footer button')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions .is-primary')!.click())
+    const navigation = [...container.querySelectorAll<HTMLButtonElement>('.main-topbar button')]
+    expect(navigation.every((button) => button.disabled)).toBe(true)
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-return-trigger')!.click())
+    expect(container.querySelector('.record-tools-page')).not.toBeNull()
+    await act(async () => completeSave(todo))
+    expect(navigation.every((button) => !button.disabled)).toBe(true)
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')[0].click())
+    expect(container.querySelector('.main-sidebar')).not.toBeNull()
+  })
+
+  it('opens conflicts from the memo list, blocks ordinary editing and writes the resolved Markdown snapshot', async () => {
+    const memo = JSON.parse(localStorage.getItem('memos_saved_list')!)[0]
+    const conflict: recordStore.MemoConflict = { recordId: 'one', versions: [
+      { changeId: 'mac-1', deviceId: 'mac', memo },
+      { changeId: 'win-1', deviceId: 'win', memo: { ...memo, body: '异地修改' } },
+    ] }
+    let resolved = false
+    vi.spyOn(recordStore, 'getMemoConflicts').mockImplementation(async () => resolved ? [] : [conflict])
+    const resolve = vi.spyOn(recordStore, 'resolveMemoConflict').mockImplementation(async (_conflict, _source, body) => {
+      const saved = { ...memo, body }
+      localStorage.setItem('memos_saved_list', JSON.stringify([saved]))
+      resolved = true
+      return saved
+    })
+    await act(async () => root.render(<MainInterface />))
+    expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).readOnly).toBe(true)
+    expect((container.querySelector('.main-edit-title') as HTMLInputElement).readOnly).toBe(true)
+    await act(async () => (container.querySelector('.memo-conflict-notice') as HTMLButtonElement).click())
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    await act(async () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === '使用此版本')!.click())
+    await act(async () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === '确认保留并同步')!.click())
+    expect(resolve).toHaveBeenCalledWith(conflict, 'win-1', '异地修改')
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(container.querySelector('.memo-conflict-notice')).toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith('save_local_memo', expect.objectContaining({ filename: 'one.md', record: expect.objectContaining({ id: 'one', body: '异地修改' }) }))
+  })
+
+  it('keeps settings drafts when cancelling navigation and discards only after confirmation', async () => {
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="设置"]')!.click())
+    const blur = container.querySelector<HTMLSelectElement>('#settings-blur')!
+    await act(async () => { blur.value = 'hide'; blur.dispatchEvent(new Event('change', { bubbles: true })) })
+    const todoTab = container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')[1]
+    await act(async () => todoTab.click())
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain('设置尚未保存')
+    await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions button')!.click())
+    expect(container.querySelector<HTMLSelectElement>('#settings-blur')!.value).toBe('hide')
+    await act(async () => todoTab.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions .is-destructive')!.click())
+    expect(container.querySelector('.todo-workspace')).not.toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="设置"]')!.click())
+    expect(container.querySelector<HTMLSelectElement>('#settings-blur')!.value).toBe('none')
   })
 
   it('shows three top-level entries and filters Memo list', async () => {
@@ -50,22 +245,95 @@ describe('MainInterface', () => {
     const tabs = container.querySelectorAll('.main-section-switch button')
     expect([...tabs].map((tab) => tab.textContent)).toEqual(['Memo', 'Todo', 'Plan'])
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
-    expect([...container.querySelectorAll('.main-reading-actions button')].map((button) => button.getAttribute('aria-label')))
-      .toEqual(['复制内容', '删除 Memo'])
-    expect(container.querySelectorAll('.main-reading-actions button svg')).toHaveLength(2)
+    expect([...container.querySelectorAll('.main-reading-mode-switch button')].map((button) => button.getAttribute('aria-label')))
+      .toEqual(['编辑'])
+    expect(container.querySelectorAll('.main-reading-mode-switch button svg')).toHaveLength(1)
+    expect(container.querySelector('.main-reading-tools')?.firstElementChild?.getAttribute('aria-label')).toBe('收起文件夹栏')
+    expect(container.querySelector('.main-reading-actions')).toBeNull()
     expect(container.querySelector('.main-app-title')).toBeNull()
     expect(container.querySelector('.main-tag-list')).toBeNull()
     expect(container.querySelector('.main-topbar .main-search')).not.toBeNull()
+    expect(container.querySelector('.main-topbar .main-search')?.classList.contains('is-expanded')).toBe(false)
     expect(container.querySelector('.main-reading-meta .main-edit-title')).not.toBeNull()
     expect(container.querySelector('.main-reading-meta')?.firstElementChild).toBe(container.querySelector('.main-edit-title'))
-    expect(container.querySelector('.main-memo-row-heading time')).not.toBeNull()
+    expect(container.querySelector('.main-memo-row time')).not.toBeNull()
     await act(async () => typeInto(container.querySelector('.main-search input') as HTMLInputElement, '三码'))
+    expect(container.querySelector('.main-topbar .main-search')?.classList.contains('is-expanded')).toBe(true)
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
     expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).value).toContain('三码校验')
     await act(async () => (tabs[2] as HTMLButtonElement).click())
     expect(container.querySelector('.plan-overview')).not.toBeNull()
     expect(container.querySelector('.main-sidebar')).toBeNull()
     expect(container.querySelector('.main-search input')?.getAttribute('aria-label')).toBe('搜索 Plan')
+    expect(container.querySelector('.main-topbar .main-search')?.classList.contains('is-expanded')).toBe(false)
+  })
+
+  it('opens Return as a page and keeps capture and return navigation in the main window', async () => {
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => typeInto(container.querySelector<HTMLInputElement>('.main-search input')!, '个人'))
+    const door = container.querySelector<HTMLButtonElement>('.main-return-trigger')!
+    await act(async () => door.click())
+    expect(door.getAttribute('aria-pressed')).toBe('true')
+    expect(container.querySelectorAll('.main-topbar')).toHaveLength(1)
+    expect(container.querySelector('.return-page')).not.toBeNull()
+    expect(container.querySelector('.main-search')).toBeNull()
+    expect(container.querySelector('.main-section-switch [aria-current="page"]')).toBeNull()
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    await act(async () => container.querySelector<HTMLButtonElement>('.return-page-header .return-primary')!.click())
+    await act(async () => typeInto(container.querySelector<HTMLTextAreaElement>('#return-capture-text')!, '刚刚有一点失落。'))
+    await act(async () => container.querySelector<HTMLButtonElement>('.return-capture-footer [type="submit"]')!.click())
+    expect(container.querySelector('.return-reflection.return-page')).not.toBeNull()
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '看看留下的话 →')!.click())
+    expect(container.querySelector('.return-sentence')?.textContent).toBe('刚刚有一点失落。')
+    expect(invokeMock.mock.calls.some(([command]) => command === 'open_return_window' || command === 'hide_window')).toBe(false)
+
+    await act(async () => door.click())
+    expect(container.querySelector('.return-page')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('.main-search input')?.value).toBe('个人')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+  })
+
+  it('retains a Return capture draft when switching to another page', async () => {
+    await act(async () => root.render(<MainInterface initialPage="return" />))
+    await act(async () => container.querySelector<HTMLButtonElement>('.return-page-header .return-primary')!.click())
+    await act(async () => typeInto(container.querySelector<HTMLTextAreaElement>('#return-capture-text')!, '这句先放着。'))
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.main-section-switch button')[1].click())
+    expect(container.querySelector('.todo-workspace')).not.toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-return-trigger')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.return-page-header .return-primary')!.click())
+    expect(container.querySelector<HTMLTextAreaElement>('#return-capture-text')?.value).toBe('这句先放着。')
+  })
+
+  it('opens the embedded Return page on a native request from the tray capture', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+    vi.spyOn(settings, 'getSavedMemos').mockResolvedValue([])
+    vi.spyOn(recordStore, 'getMemoConflicts').mockResolvedValue([])
+    vi.spyOn(returnStore, 'getReturnEntries').mockResolvedValue([])
+    await act(async () => root.render(<MainInterface />))
+    const onOpen = listenMock.mock.calls.find(([event]) => event === 'memos_open_return')![1] as () => void
+    await act(async () => onOpen())
+    expect(container.querySelector('.return-reflection.return-page')).not.toBeNull()
+    expect(container.querySelector('.main-return-trigger')?.getAttribute('aria-pressed')).toBe('true')
+    expect(invokeMock.mock.calls.some(([command]) => command === 'open_return_window')).toBe(false)
+  })
+
+  it.each([
+    ['Return', '.main-return-trigger', '.return-reflection.return-page'],
+    ['records', '.main-record-tools-trigger', '.record-tools-page'],
+  ])('protects unsaved settings when navigating to %s', async (_name, entry, page) => {
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-settings-trigger')!.click())
+    await act(async () => typeInto(container.querySelector<HTMLInputElement>('#settings-token')!, 'draft-token'))
+    await act(async () => container.querySelector<HTMLButtonElement>(entry)!.click())
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain('设置尚未保存')
+    await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions button')!.click())
+    expect(container.querySelector<HTMLInputElement>('#settings-token')?.value).toBe('draft-token')
+    expect(container.querySelector(page)).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>(entry)!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions .is-destructive')!.click())
+    expect(container.querySelector(page)).not.toBeNull()
+    expect(container.querySelector('.main-settings')).toBeNull()
   })
 
   it('opens settings from the global top-left entry and saves settings for the floating window', async () => {
@@ -90,7 +358,7 @@ describe('MainInterface', () => {
 
     await act(async () => container.querySelector('.main-settings-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     expect(JSON.parse(localStorage.getItem('memos_settings') || '{}').token).toBe('ghp_test')
-    expect(container.querySelector('.main-toast')?.textContent).toBe('设置已保存')
+    expect(container.querySelector('.main-toast')?.textContent).toBe('常规设置已保存')
 
     await act(async () => (container.querySelector('.main-settings-nav button.is-about') as HTMLButtonElement).click())
     expect(container.querySelector('.main-settings-about')?.textContent).toContain('Memos Quick Capture')
@@ -116,15 +384,29 @@ describe('MainInterface', () => {
     expect(localStorage.getItem('memos_main_sidebar_width')).toBe('400')
   })
 
-  it('creates a Memo in the main window and focuses its title', async () => {
+  it('creates a Memo in the main window only inside a selected folder and focuses its title', async () => {
+    localStorage.setItem('memos_folders_list', JSON.stringify(['随手记']))
     await act(async () => root.render(<MainInterface />))
-    await act(async () => (container.querySelector('.main-create-button') as HTMLButtonElement).click())
-    expect(container.querySelector('.main-create-button')?.textContent).toContain('新建 Memo')
-    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(3)
+    const createBtn = container.querySelector('.main-create-button') as HTMLButtonElement
+    expect(createBtn.textContent).toBe('新增')
+    expect(createBtn.disabled).toBe(false)
+
+    const allBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
+    await act(async () => allBtn.click())
+    expect(createBtn.disabled).toBe(true)
+
+    const folderBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('随手记'))!
+    await act(async () => folderBtn.click())
+    expect(createBtn.disabled).toBe(false)
+
+    await act(async () => createBtn.click())
+    expect(createBtn.textContent).toBe('新增')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
     expect(document.activeElement).toBe(container.querySelector('.main-edit-title'))
     expect((container.querySelector('.main-edit-title') as HTMLInputElement).value).toBe('')
     const saved = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
     expect(saved).toHaveLength(3)
+    expect(saved[0].folder).toBe('随手记')
     expect(invokeMock).toHaveBeenCalledWith('save_local_memo', expect.objectContaining({ filename: saved[0].path }))
   })
 
@@ -132,7 +414,7 @@ describe('MainInterface', () => {
     const browserConfirm = vi.spyOn(window, 'confirm').mockImplementation(() => { throw new Error('Browser confirm unavailable') })
     try {
       await act(async () => root.render(<MainInterface />))
-      await act(async () => (container.querySelector('button[aria-label="删除 Memo"]') as HTMLButtonElement).click())
+      await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true })))
       expect(container.querySelector('[role="alertdialog"][aria-modal="true"]')?.textContent).toContain('删除这条 Memo')
       expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain('本地 Markdown 文件将被删除')
       expect(browserConfirm).not.toHaveBeenCalled()
@@ -140,7 +422,7 @@ describe('MainInterface', () => {
       expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
 
       await act(async () => typeInto(container.querySelector('.main-edit-body') as HTMLTextAreaElement, '删除前的编辑'))
-      await act(async () => (container.querySelector('button[aria-label="删除 Memo"]') as HTMLButtonElement).click())
+      await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true })))
       await act(async () => (container.querySelector('.delete-confirm-actions .is-destructive') as HTMLButtonElement).click())
       expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
       expect(invokeMock).toHaveBeenCalledWith('delete_local_memo', { dir: '~/Documents/Memos', filename: 'one.md' })
@@ -159,7 +441,7 @@ describe('MainInterface', () => {
       return '/tmp/memo.md'
     })
     await act(async () => root.render(<MainInterface />))
-    await act(async () => (container.querySelector('button[aria-label="删除 Memo"]') as HTMLButtonElement).click())
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true })))
     await act(async () => (container.querySelector('.delete-confirm-actions .is-destructive') as HTMLButtonElement).click())
 
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
@@ -174,10 +456,12 @@ describe('MainInterface', () => {
     const rightClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 250 })
     await act(async () => secondRow.dispatchEvent(rightClick))
     expect(rightClick.defaultPrevented).toBe(true)
-    expect(container.querySelector('[role="menu"] [role="menuitem"]')?.textContent).toContain('删除 Memo')
+    const findDeleteMenuItem = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((b) => b.textContent?.includes('删除 Memo'))!
+    expect(findDeleteMenuItem()?.textContent).toContain('删除 Memo')
     expect((container.querySelector('.main-edit-title') as HTMLInputElement).value).toBe('会议记录')
 
-    await act(async () => (container.querySelector('[role="menuitem"]') as HTMLButtonElement).click())
+    await act(async () => findDeleteMenuItem().click())
     expect(container.querySelector('[role="menu"]')).toBeNull()
     expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain('个人想法')
     await act(async () => (container.querySelector('.delete-confirm-actions button') as HTMLButtonElement).click())
@@ -185,7 +469,7 @@ describe('MainInterface', () => {
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
 
     await act(async () => secondRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 250 })))
-    await act(async () => (container.querySelector('[role="menuitem"]') as HTMLButtonElement).click())
+    await act(async () => findDeleteMenuItem().click())
     await act(async () => (container.querySelector('.delete-confirm-actions .is-destructive') as HTMLButtonElement).click())
     expect(JSON.parse(localStorage.getItem('memos_saved_list') || '[]').map((memo: { path: string }) => memo.path)).toEqual(['one.md'])
     expect((container.querySelector('.main-edit-title') as HTMLInputElement).value).toBe('会议记录')
@@ -221,6 +505,21 @@ describe('MainInterface', () => {
     expect(JSON.parse(localStorage.getItem('memos_saved_list') || '[]')[0].body).toContain('补充上传日志')
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)) })
     expect(invokeMock).toHaveBeenCalledWith('save_local_memo', expect.objectContaining({ filename: 'one.md' }))
+  })
+
+  it('coalesces rapid memo edits and prevents stale refresh from overwriting active typing', async () => {
+    await act(async () => root.render(<MainInterface />))
+    const bodyInput = container.querySelector('.main-edit-body') as HTMLTextAreaElement
+    await act(async () => {
+      typeInto(bodyInput, '第一次编辑')
+      typeInto(bodyInput, '第二次快速编辑')
+      typeInto(bodyInput, '第三次连续输入完成')
+    })
+    await act(async () => {
+      window.dispatchEvent(new Event('memos_local_record_changed'))
+    })
+    expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).value).toBe('第三次连续输入完成')
+    expect(JSON.parse(localStorage.getItem('memos_saved_list') || '[]')[0].body).toContain('第三次连续输入完成')
   })
 
   it('shows only the Todo week calendar and persists task actions', async () => {
@@ -448,5 +747,1079 @@ describe('MainInterface', () => {
     await act(async () => typeInto(dialog.querySelector('textarea') as HTMLTextAreaElement, '指定日期任务'))
     await act(async () => (dialog.querySelector('.todo-editor-save') as HTMLButtonElement).click())
     expect(JSON.parse(localStorage.getItem('memos_todo_items') || '[]')[0].date).toBe(selectedDate)
+  })
+
+  it('switches between edit, Markdown preview and split modes while preserving content and syncing scroll', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      {
+        id: 'md-memo',
+        path: 'md.md',
+        body: [
+          '技术方案记录',
+          '## 核心要点',
+          '> 引用说明',
+          '- 列表第一项',
+          '[文档链接](https://example.com)',
+          '| 模块 | 状态 |',
+          '| :--- | :--- |',
+          '| 预览 | 已就绪 |',
+          '```ts',
+          'const ready = true',
+          '```',
+        ].join('\n'),
+        tags: [],
+        savedAt: '2026-09-23T14:28:00Z',
+      },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => typeInto(container.querySelector('.main-edit-body') as HTMLTextAreaElement, [
+      '## 核心要点',
+      '> 引用说明',
+      '- 列表第一项',
+      '[文档链接](https://example.com)',
+      '| 模块 | 状态 |',
+      '| :--- | :--- |',
+      '| 预览 | 已完成 |',
+      '```ts',
+      'const ready = true',
+      '```',
+    ].join('\n')))
+
+    const modeButtons = container.querySelectorAll<HTMLButtonElement>('.main-reading-mode-switch button')
+    await act(async () => modeButtons[0].click()) // 切换为预览
+    expect(modeButtons[0].getAttribute('aria-label')).toBe('预览')
+    const preview = container.querySelector('.main-markdown-preview')!
+    expect(preview).not.toBeNull()
+    expect(preview.querySelector('h2')?.textContent).toBe('核心要点')
+    expect(preview.querySelector('blockquote')?.textContent).toContain('引用说明')
+    expect(preview.querySelector('a')?.getAttribute('href')).toBe('https://example.com')
+    expect(preview.querySelector('table')?.textContent).toContain('已完成')
+    expect(preview.querySelector('.memo-tok-keyword')?.textContent).toBe('const')
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="双栏预览"]')!.click()) // 分栏
+    const editorScroll = container.querySelector<HTMLDivElement>('.main-reading-scroll.is-editor')!
+    const previewScroll = container.querySelector<HTMLDivElement>('.main-reading-scroll.is-preview')!
+    expect(editorScroll).not.toBeNull()
+    expect(previewScroll).not.toBeNull()
+    Object.defineProperty(editorScroll, 'scrollHeight', { configurable: true, value: 500 })
+    Object.defineProperty(editorScroll, 'clientHeight', { configurable: true, value: 100 })
+    Object.defineProperty(previewScroll, 'scrollHeight', { configurable: true, value: 900 })
+    Object.defineProperty(previewScroll, 'clientHeight', { configurable: true, value: 100 })
+    editorScroll.scrollTop = 200
+    await act(async () => editorScroll.dispatchEvent(new Event('scroll', { bubbles: true })))
+    expect(previewScroll.scrollTop).toBe(400)
+
+    await act(async () => modeButtons[0].click()) // 切回编辑
+    expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).value).toContain('已完成')
+  })
+
+  it('finds and replaces text in the current Memo with match counts and undo support', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      {
+        id: 'find-memo',
+        path: 'find.md',
+        body: '接口检查\n先检查本地日志，再检查远端同步状态',
+        tags: [],
+        savedAt: '2026-09-23T14:28:00Z',
+      },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="文内查找与替换"]')!.click())
+    const findInput = container.querySelector<HTMLInputElement>('[aria-label="在当前 Memo 中查找"]')!
+    await act(async () => typeInto(findInput, '检查'))
+    expect(container.querySelector('.main-doc-find-count')?.textContent).toBe('1 / 3')
+    expect(container.querySelectorAll('.main-edit-highlight-layer .memo-hl-find')).toHaveLength(2)
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="下一处匹配"]')!.click())
+    expect(container.querySelector('.main-doc-find-count')?.textContent).toBe('2 / 3')
+
+    const replaceInput = container.querySelector<HTMLInputElement>('[aria-label="替换为"]')!
+    await act(async () => typeInto(replaceInput, '核对'))
+    const replaceBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-doc-find-row button')].find((b) => b.textContent === '替换')!
+    await act(async () => replaceBtn.click())
+    expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).value).toBe('先核对本地日志，再检查远端同步状态')
+    expect(container.querySelector('.main-doc-find-count')?.textContent).toBe('2 / 2')
+
+    const replaceAllBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-doc-find-row button')].find((b) => b.textContent === '全部替换')!
+    await act(async () => replaceAllBtn.click())
+    expect((container.querySelector('.main-edit-title') as HTMLInputElement).value).toBe('接口核对')
+    expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).value).toBe('先核对本地日志，再核对远端同步状态')
+    expect(container.querySelector('.main-doc-find-count')?.textContent).toBe('0 / 0')
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="撤销替换或编辑"]')!.click())
+    expect((container.querySelector('.main-edit-body') as HTMLTextAreaElement).value).toBe('先核对本地日志，再检查远端同步状态')
+  })
+
+  it('pins Memos to the top of the list and switches sort field and direction', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm1', path: 'm1.md', body: 'B 笔记\n内容 1', tags: [], savedAt: '2026-09-23T14:00:00Z', updatedAt: '2026-09-23T14:00:00Z' },
+      { id: 'm2', path: 'm2.md', body: 'A 笔记\n内容 2', tags: [], savedAt: '2026-09-22T10:00:00Z', updatedAt: '2026-09-25T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+    const rowTitles = () => [...container.querySelectorAll('.main-memo-row strong')].map((el) => el.textContent)
+    expect(rowTitles()).toEqual(['B 笔记', 'A 笔记'])
+
+    // Select second memo and pin it
+    await act(async () => (container.querySelectorAll('.main-memo-row')[1] as HTMLButtonElement).click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="置顶 Memo"]')!.click())
+    expect(rowTitles()).toEqual(['置顶 · A 笔记', 'B 笔记'])
+    expect(container.querySelector('.main-day-label')?.textContent).toBe('置顶')
+    expect(JSON.parse(localStorage.getItem('memos_saved_list') || '[]').find((m: { id: string }) => m.id === 'm2').pinned).toBe(true)
+
+    // Unpin and sort by title ascending
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="取消置顶 Memo"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Memo 排序方式"]')!.click())
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((opt) => opt.textContent?.includes('按标题 · 升序'))!.click())
+    expect(rowTitles()).toEqual(['A 笔记', 'B 笔记'])
+    expect(JSON.parse(localStorage.getItem('memos_sort_preference')!)).toEqual({ field: 'title', direction: 'asc' })
+  })
+
+  it('applies custom Memo font family and font size preferences to the reading pane', async () => {
+    localStorage.setItem('memos_typography_preferences', JSON.stringify({ fontFamily: 'mono', fontSize: 18 }))
+    await act(async () => root.render(<MainInterface />))
+    const pane = container.querySelector<HTMLElement>('.main-reading-pane')!
+    expect(pane.style.getPropertyValue('--memo-font-size')).toBe('18px')
+    expect(pane.style.getPropertyValue('--memo-font-family')).toContain('monospace')
+  })
+
+  it('inserts local images into Memo body, renders them in Markdown preview, and preserves body when validation fails', async () => {
+    vi.spyOn(planPhotos, 'saveMemoImage').mockImplementation(async (file: File) => {
+      planPhotos.validateMemoImageFile(file)
+      return 'photo-demo-1'
+    })
+    vi.spyOn(planPhotos, 'getPlanPhotoForDisplay').mockResolvedValue(
+      new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+    )
+    if (!URL.createObjectURL) {
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:memo-photo-1') })
+    } else {
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:memo-photo-1')
+    }
+    if (!URL.revokeObjectURL) {
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+    }
+
+    await act(async () => root.render(<MainInterface />))
+    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="选择要插入的本地图片"]')!
+    const validFile = new File([new Uint8Array([1, 2, 3, 4])], '架构图.png', { type: 'image/png' })
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [validFile] })
+    await act(async () => fileInput.dispatchEvent(new Event('change', { bubbles: true })))
+
+    const bodyEditor = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    expect(bodyEditor.value).toContain('讨论三码校验\n![架构图](memo-photo://photo-demo-1)')
+    const savedMemo = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')[0]
+    expect(savedMemo.photoIds).toEqual(['photo-demo-1'])
+
+    // Reject oversized / unsupported image while preserving current body
+    const invalidFile = new File([new Uint8Array([1, 2, 3])], '矢量图.svg', { type: 'image/svg+xml' })
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [invalidFile] })
+    await act(async () => fileInput.dispatchEvent(new Event('change', { bubbles: true })))
+    expect(bodyEditor.value).toBe('讨论三码校验\n![架构图](memo-photo://photo-demo-1)')
+    expect(container.querySelector('.main-toast')?.textContent).toContain('仅支持 PNG、JPEG、WebP、GIF 图片；正文内容已保留')
+
+    // Switch to preview and verify image rendering
+    const previewBtn = container.querySelectorAll<HTMLButtonElement>('.main-reading-mode-switch button')[0]
+    await act(async () => previewBtn.click())
+    const renderedImg = container.querySelector<HTMLImageElement>('img.memo-md-image[data-photo-id="photo-demo-1"]')
+    expect(renderedImg).not.toBeNull()
+    expect(renderedImg?.getAttribute('alt')).toBe('架构图')
+    expect(renderedImg?.getAttribute('src')).toBe('blob:memo-photo-1')
+  })
+
+  it('toggles outline TOC, lists headings, and navigates', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-outline', path: 'm-outline.md', body: '长篇笔记\n# 第一节 背景\n正文描述\n## 细化方案\n步骤详解', tags: [], savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    expect(container.querySelector('button[aria-label="显示文章大纲"]')).toBeNull()
+    const outline = container.querySelector('.main-memo-outline.is-ag-style')
+    expect(outline).toBeTruthy()
+    const headingItems = container.querySelectorAll<HTMLButtonElement>('.main-memo-outline-item')
+    expect(headingItems).toHaveLength(2)
+    expect(headingItems[0].textContent).toContain('第一节 背景')
+    expect(headingItems[1].textContent).toContain('细化方案')
+    expect(headingItems[0].classList.contains('is-active')).toBe(true)
+
+    await act(async () => {
+      headingItems[1].click()
+    })
+    expect(headingItems[1].classList.contains('is-active')).toBe(true)
+  })
+
+  it('formats Chinese copy and inserts markdown templates', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-format', path: 'm-format.md', body: '排版测试\n这是Memos客户端， 支持排版！   \n\n\n\n结尾', tags: [], savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    const formatBtn = container.querySelector<HTMLButtonElement>('button[aria-label="一键排版"]')!
+    expect(formatBtn).toBeTruthy()
+    await act(async () => formatBtn.click())
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    expect(textarea.value).toBe('这是 Memos 客户端，支持排版！\n\n结尾')
+
+    // Insert template
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    const taskListOption = container.querySelector<HTMLButtonElement>('button[aria-label="插入模板：任务清单"]')!
+    expect(taskListOption).toBeTruthy()
+    await act(async () => taskListOption.click())
+
+    expect(textarea.value).toContain('- [ ] 待办事项 1')
+  })
+
+  it('supports zen mode toggle and escape exit', async () => {
+    await act(async () => root.render(<MainInterface />))
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    const zenBtn = container.querySelector<HTMLButtonElement>('button[aria-label="专注写作模式"]')!
+    expect(zenBtn).toBeTruthy()
+    expect(container.querySelector('.main-interface')?.classList.contains('is-zen-mode')).toBe(false)
+
+    await act(async () => zenBtn.click())
+    expect(container.querySelector('.main-interface')?.classList.contains('is-zen-mode')).toBe(true)
+    expect(container.querySelector('.main-zen-bar')).toBeTruthy()
+
+    // Press Escape to exit zen mode
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    expect(container.querySelector('.main-interface')?.classList.contains('is-zen-mode')).toBe(false)
+  })
+
+  it('supports redo and task checklist toggle in preview mode', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-tasks', path: 'm-tasks.md', body: '任务清单\n- [ ] 未完成任务\n- [x] 已完成任务', tags: [], savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    // Switch to preview mode
+    const previewBtn = container.querySelectorAll<HTMLButtonElement>('.main-reading-mode-switch button')[0]
+    await act(async () => previewBtn.click())
+
+    const checkboxes = container.querySelectorAll<HTMLInputElement>('.memo-md-task-checkbox')
+    expect(checkboxes).toHaveLength(2)
+    expect(checkboxes[0].checked).toBe(false)
+
+    // Toggle first task in preview
+    await act(async () => checkboxes[0].click())
+
+    // Switch back to edit mode and verify body updated
+    const editBtn = container.querySelectorAll<HTMLButtonElement>('.main-reading-mode-switch button')[0]
+    await act(async () => editBtn.click())
+    const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    expect(textarea.value).toBe('- [x] 未完成任务\n- [x] 已完成任务')
+
+    // Undo change with ⌘Z
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true }))
+    })
+    expect(textarea.value).toBe('- [ ] 未完成任务\n- [x] 已完成任务')
+
+    // Redo change with ⇧⌘Z
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(textarea.value).toBe('- [x] 未完成任务\n- [x] 已完成任务')
+  })
+
+  it('supports rich text copy, word count & reading time pill, and smart list continuation', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-stats', path: 'm-stats.md', body: '测试标题\n这是测试正文内容。\n- 第一项', tags: [], savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    // 1. Stat pill
+    const statPill = container.querySelector('.main-reading-stat-pill')
+    expect(statPill).toBeTruthy()
+    expect(statPill?.textContent).toContain('字')
+    expect(statPill?.textContent).toContain('分钟')
+
+    // 2. Rich text copy from menu
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    const richCopyBtn = container.querySelector<HTMLButtonElement>('button[aria-label="复制为富文本"]')!
+    expect(richCopyBtn).toBeTruthy()
+    await act(async () => richCopyBtn.click())
+    expect(container.querySelector('.main-toast')?.textContent).toContain('已复制为富文本')
+
+    // 3. Smart list continuation on Enter in textarea
+    const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    textarea.selectionStart = textarea.value.length
+    textarea.selectionEnd = textarea.value.length
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(textarea.value).toBe('这是测试正文内容。\n- 第一项\n- ')
+  })
+
+  it('supports typewriter mode, Finder & external app opening, and keyboard shortcuts', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-1', path: 'm-1.md', body: '笔记一\n内容一', tags: [], savedAt: '2026-10-02T10:00:00Z' },
+      { id: 'm-2', path: 'm-2.md', body: '笔记二\n内容二', tags: [], savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    // 1. Toggle typewriter mode with Cmd+Alt+T
+    expect(container.querySelector('.main-reading-content')?.classList.contains('is-typewriter')).toBe(false)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true, altKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-reading-content')?.classList.contains('is-typewriter')).toBe(true)
+    expect(localStorage.getItem('memos_typewriter_mode')).toBe('true')
+
+    // 2. Open context menu and click Finder & External opening
+    const firstRow = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      firstRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 100 }))
+    })
+    const revealBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('在访达中显示'))!
+    expect(revealBtn).toBeTruthy()
+    await act(async () => revealBtn.click())
+    expect(invokeMock).toHaveBeenCalledWith('reveal_local_memo', expect.objectContaining({ filename: 'm-1.md' }))
+
+    // Open context menu again and click external
+    await act(async () => {
+      firstRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 100 }))
+    })
+    const externalBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('在外部应用中打开'))!
+    expect(externalBtn).toBeTruthy()
+    await act(async () => externalBtn.click())
+    expect(invokeMock).toHaveBeenCalledWith('open_local_memo_external', expect.objectContaining({ filename: 'm-1.md' }))
+
+    // 3. Keyboard navigation with Option+Down and Option+Up (or Cmd+J)
+    expect(container.querySelector('.main-edit-title')?.getAttribute('value')).toBe('笔记一')
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-edit-title')?.getAttribute('value')).toBe('笔记二')
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-edit-title')?.getAttribute('value')).toBe('笔记一')
+
+    // 4. Reading mode shortcuts: Cmd+2 (split), Cmd+3 (preview), Cmd+1 (edit)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-reading-body.is-split')).toBeTruthy()
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-reading-body.is-preview')).toBeTruthy()
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-reading-body.is-edit')).toBeTruthy()
+
+    // 5. Shortcuts cheatsheet modal with Cmd+/
+    expect(container.querySelector('.shortcuts-modal-backdrop')).toBeNull()
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.shortcuts-modal-backdrop')).toBeTruthy()
+    expect(container.textContent).toContain('键盘快捷键速查')
+    // Escape closes modal
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(container.querySelector('.shortcuts-modal-backdrop')).toBeNull()
+
+    // 6. Cmd+N in 全部 does not create a Memo; after creating/selecting a folder it creates one inside that folder
+    const initialRows = container.querySelectorAll('.main-memo-row').length
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelectorAll('.main-memo-row').length).toBe(initialRows)
+    const newFolderInput = container.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')!
+    expect(newFolderInput).toBeTruthy()
+    await act(async () => {
+      typeInto(newFolderInput, '工作')
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="确认新建文件夹"]')!.click()
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelectorAll('.main-memo-row').length).toBe(1)
+  })
+
+  it('supports MiaoYan-style folder sidebar: create, filter, move, rename, delete, and collapse', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-f1', path: 'm-f1.md', body: '架构设计\n三栏文件夹架构', tags: [], folder: '产品设计', savedAt: '2026-10-02T10:00:00Z' },
+      { id: 'm-f2', path: 'm-f2.md', body: '随手记\n待分类内容', tags: [], savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    // 1. Folder sidebar shows 全部 (2) and synced folder 产品设计 (1), without 未分类, and defaults to first folder 产品设计
+    const folderSidebar = container.querySelector('.main-folder-sidebar')!
+    expect(folderSidebar).toBeTruthy()
+    expect(folderSidebar.textContent).toContain('全部')
+    expect(folderSidebar.textContent).not.toContain('全部 Memo')
+    expect(folderSidebar.textContent).not.toContain('未分类')
+    expect(folderSidebar.textContent).toContain('产品设计')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row')?.textContent).toContain('架构设计')
+
+    // 2. Click 全部 -> shows all 2 memos
+    const initialAllBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
+    await act(async () => initialAllBtn.click())
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
+
+    // Click 产品设计 -> shows only m-f1
+    const designBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('产品设计'))!
+    await act(async () => designBtn.click())
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row')?.textContent).toContain('架构设计')
+
+    // 3. Create a new folder「读书笔记」
+    const newFolderBtn = folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="新建文件夹"]')!
+    await act(async () => newFolderBtn.click())
+    const newFolderInput = folderSidebar.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(newFolderInput, '读书笔记')
+      newFolderInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="确认新建文件夹"]')!.click()
+    })
+    expect(folderSidebar.textContent).toContain('读书笔记')
+    expect(container.querySelector('.main-create-button')?.textContent).toBe('新增')
+    expect((container.querySelector('.main-create-button') as HTMLButtonElement).disabled).toBe(false)
+
+    // 4. Switch to 全部 and move「随手记」into「读书笔记」via context menu
+    const allBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
+    await act(async () => allBtn.click())
+    const rows = container.querySelectorAll<HTMLButtonElement>('.main-memo-row')
+    await act(async () => {
+      rows[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const moveBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('移至「读书笔记」'))!
+    expect(moveBtn).toBeTruthy()
+    await act(async () => moveBtn.click())
+
+    // Filter by「读书笔记」-> shows「随手记」
+    const readingFolderBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('读书笔记'))!
+    await act(async () => readingFolderBtn.click())
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row')?.textContent).toContain('随手记')
+
+    // 4b. No inline edit/delete icons on folder rows; drag-and-drop reorders folders
+    expect(folderSidebar.querySelector('.main-folder-row-actions')).toBeNull()
+    const folderRowsBefore = [...folderSidebar.querySelectorAll<HTMLElement>('.main-folder-row-wrap')].map((el) => el.dataset.folderName)
+    expect(folderRowsBefore).toEqual(['产品设计', '读书笔记'])
+    const sourceWrap = folderSidebar.querySelector<HTMLElement>('.main-folder-row-wrap[data-folder-name="读书笔记"]')!
+    const targetWrap = folderSidebar.querySelector<HTMLElement>('.main-folder-row-wrap[data-folder-name="产品设计"]')!
+    const folderTransfer = {
+      setData: vi.fn(),
+      getData: (type: string) => (type === 'application/x-memos-folder' ? '读书笔记' : ''),
+      effectAllowed: 'move',
+      dropEffect: 'move',
+    }
+    const folderDragStart = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(folderDragStart, 'dataTransfer', { value: folderTransfer })
+    const folderDragOver = new Event('dragover', { bubbles: true, cancelable: true })
+    Object.defineProperty(folderDragOver, 'dataTransfer', { value: folderTransfer })
+    const folderDrop = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(folderDrop, 'dataTransfer', { value: folderTransfer })
+    await act(async () => sourceWrap.dispatchEvent(folderDragStart))
+    await act(async () => targetWrap.dispatchEvent(folderDragOver))
+    await act(async () => targetWrap.dispatchEvent(folderDrop))
+    const folderRowsAfter = [...folderSidebar.querySelectorAll<HTMLElement>('.main-folder-row-wrap')].map((el) => el.dataset.folderName)
+    expect(folderRowsAfter).toEqual(['读书笔记', '产品设计'])
+    expect(JSON.parse(localStorage.getItem('memos_folders_list') || '[]')).toEqual(['读书笔记', '产品设计'])
+
+    // 5. Rename「读书笔记」to「阅读摘录」via right-click context menu
+    const currentReadingBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('读书笔记'))!
+    await act(async () => {
+      currentReadingBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 120 }))
+    })
+    const renameBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')].find((b) => b.textContent?.includes('重命名文件夹'))!
+    expect(renameBtn).toBeTruthy()
+    await act(async () => renameBtn.click())
+    const renameInput = folderSidebar.querySelector<HTMLInputElement>('input[aria-label="重命名文件夹 读书笔记 输入框"]')!
+    expect(folderSidebar.querySelector('button[aria-label="确认重命名文件夹 读书笔记"]')).toBeNull()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(renameInput, '阅读摘录')
+      renameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(folderSidebar.textContent).toContain('阅读摘录')
+
+    // 5b. Rename Memo file「随手记」via context menu -> focuses & selects right-pane Memo 标题
+    const memoRow = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      memoRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const renameMemoMenuBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('重命名 Memo'))!
+    expect(renameMemoMenuBtn).toBeTruthy()
+    await act(async () => renameMemoMenuBtn.click())
+    expect(container.querySelector('input[aria-label="重命名 Memo 随手记 输入框"]')).toBeNull()
+    const memoTitleInput = container.querySelector<HTMLInputElement>('input[aria-label="Memo 标题"]')!
+    expect(memoTitleInput).toBeTruthy()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(memoTitleInput, '灵感速记')
+      memoTitleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.querySelector('.main-memo-row')?.textContent).toContain('灵感速记')
+
+    // 6. Delete folder「阅读摘录」via right-click context menu -> keeps Memo and moves it back to 未分类
+    const renamedFolderBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('阅读摘录'))!
+    await act(async () => {
+      renamedFolderBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 120 }))
+    })
+    const deleteFolderBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')].find((b) => b.textContent?.includes('删除文件夹'))!
+    expect(deleteFolderBtn).toBeTruthy()
+    await act(async () => deleteFolderBtn.click())
+    const confirmDeleteBtn = [...container.querySelectorAll<HTMLButtonElement>('.delete-confirm-actions button')].find((b) => b.textContent === '删除文件夹')!
+    await act(async () => confirmDeleteBtn.click())
+    expect(folderSidebar.textContent).not.toContain('阅读摘录')
+    const savedMemos = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(savedMemos).toHaveLength(2)
+    expect(savedMemos.find((m: { id: string; folder?: string }) => m.id === 'm-f2')?.folder).toBeUndefined()
+
+    // 7. Collapse and expand folder sidebar
+    const collapseBtn = folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="收起文件夹栏"]')!
+    await act(async () => collapseBtn.click())
+    expect(container.querySelector('.main-folder-sidebar')).toBeNull()
+    const expandBtn = container.querySelector<HTMLButtonElement>('button[aria-label="展开文件夹栏"]')!
+    expect(expandBtn).toBeTruthy()
+    await act(async () => expandBtn.click())
+    expect(container.querySelector('.main-folder-sidebar')).toBeTruthy()
+
+    // 8. Select folder 产品设计 and import URL to Markdown (including images) via the icon-only button
+    const targetImportFolder = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('产品设计'))!
+    await act(async () => targetImportFolder.click())
+    vi.spyOn(planPhotos, 'saveMemoImage').mockResolvedValue('photo-feishu-1')
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'import_url_markdown') {
+        return {
+          title: '新能源汽车选购指南',
+          markdown: '## 核心要点\n\n![配图 1](__MEMOS_IMG_img_20__)\n\n先定场景再定车型。',
+          images: [
+            {
+              key: 'img_20',
+              alt: '配图 1',
+              mimeType: 'image/jpeg',
+              base64Data: btoa('fake-jpeg-bytes'),
+            },
+          ],
+          sourceUrl: 'https://jr32gs5f4h.feishu.cn/docx/NrLbdXtMboKT8xxHiItcoCt7n5c',
+        }
+      }
+      return '/tmp/memo.md'
+    })
+    const importBtn = container.querySelector<HTMLButtonElement>('button[aria-label="从链接导入 Markdown"]')!
+    expect(importBtn).toBeTruthy()
+    expect(importBtn.textContent).toBe('')
+    await act(async () => importBtn.click())
+    const importInput = container.querySelector<HTMLInputElement>('input[aria-label="导入文档链接输入框"]')!
+    expect(importInput).toBeTruthy()
+    await act(async () => {
+      typeInto(importInput, 'https://jr32gs5f4h.feishu.cn/docx/NrLbdXtMboKT8xxHiItcoCt7n5c')
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="确认从链接导入"]')!.click()
+    })
+    const afterImport = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    const importedMemo = afterImport.find((m: { sourceTitle?: string }) => m.sourceTitle === '新能源汽车选购指南')
+    expect(importedMemo).toBeTruthy()
+    expect(importedMemo.body).toContain('![配图 1](memo-photo://photo-feishu-1)')
+    expect(importedMemo.photoIds).toEqual(['photo-feishu-1'])
+
+    // 9. Verify MiaoYan-style Memo context menu (显示简介, 制作副本, 拷贝链接, 拷贝路径) & Folder context menu (新建文件夹, 在访达中显示, 在终端中打开)
+    const firstRow = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      firstRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const menuText = container.querySelector('.main-memo-context-menu')?.textContent || ''
+    expect(menuText).toContain('显示简介')
+    expect(menuText).toContain('拷贝链接')
+    expect(menuText).toContain('拷贝路径')
+    expect(menuText).toContain('制作副本')
+    expect(menuText).toContain('导出 Markdown')
+
+    const infoBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('显示简介'))!
+    await act(async () => infoBtn.click())
+    expect(container.querySelector('[aria-label="文档简介"]')?.textContent).toContain('字数统计')
+    const closeInfoBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文档简介"] button')].find((b) => b.textContent === '关闭')!
+    await act(async () => closeInfoBtn.click())
+
+    await act(async () => {
+      firstRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const duplicateBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('制作副本'))!
+    await act(async () => duplicateBtn.click())
+    const afterDuplicate = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(afterDuplicate.some((m: { body: string }) => m.body.includes('新能源汽车选购指南 副本'))).toBe(true)
+
+    const currentSidebar = container.querySelector('.main-folder-sidebar')!
+    const allFolderItem = [...currentSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
+    await act(async () => {
+      allFolderItem.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 80 }))
+    })
+    const folderMenuText = container.querySelector('[aria-label="文件夹操作"]')?.textContent || ''
+    expect(folderMenuText).toContain('新建文件夹')
+    expect(folderMenuText).toContain('在访达中显示')
+    expect(folderMenuText).toContain('在终端中打开')
+
+    // 10. Verify typing trailing space (e.g. "周一 ") in Memo title input preserves the space
+    const titleInput = container.querySelector<HTMLInputElement>('input[aria-label="Memo 标题"]')!
+    await act(async () => {
+      typeInto(titleInput, '周一 ')
+    })
+    expect(titleInput.value).toBe('周一 ')
+    await act(async () => {
+      typeInto(titleInput, '周一 会议纪要')
+    })
+    expect(titleInput.value).toBe('周一 会议纪要')
+  })
+
+  it('supports MiaoYan-style nested subfolders: create, collapse/expand, rename, move to root, and delete subtree', async () => {
+    localStorage.setItem('memos_folders_list', JSON.stringify(['Examples', 'Guide']))
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-ex1', path: 'm-ex1.md', body: '妙言 PPT\n正文', tags: [], folder: 'Examples', savedAt: '2026-10-02T10:00:00Z' },
+      { id: 'm-g1', path: 'm-g1.md', body: '使用指南\n正文', tags: [], folder: 'Guide', savedAt: '2026-10-01T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    const folderSidebar = container.querySelector('.main-folder-sidebar')!
+    const examplesBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')]
+      .find((b) => b.querySelector('.main-folder-name')?.textContent === 'Examples')!
+
+    // 1. Right-click Examples -> create subfolder "11"
+    await act(async () => {
+      examplesBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 120 }))
+    })
+    const createSubBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')]
+      .find((b) => b.textContent?.includes('新建子文件夹'))!
+    expect(createSubBtn).toBeTruthy()
+    await act(async () => createSubBtn.click())
+
+    const subInput = folderSidebar.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(subInput, '11')
+      subInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="确认新建文件夹"]')!.click()
+    })
+
+    // Subfolder renders indented at depth 1 right below Examples
+    const subWrap = folderSidebar.querySelector<HTMLElement>('.main-folder-row-wrap[data-folder-name="Examples/11"]')!
+    expect(subWrap).toBeTruthy()
+    expect(subWrap.dataset.folderDepth).toBe('1')
+    expect(subWrap.querySelector('.main-folder-name')?.textContent).toBe('11')
+    expect(JSON.parse(localStorage.getItem('memos_folders_list') || '[]')).toEqual(['Examples', 'Guide', 'Examples/11'])
+
+    // 2. Create a Memo inside subfolder Examples/11
+    const createBtn = container.querySelector<HTMLButtonElement>('.main-create-button')!
+    expect(createBtn.disabled).toBe(false)
+    await act(async () => createBtn.click())
+    const memosAfterCreate = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(memosAfterCreate[0].folder).toBe('Examples/11')
+
+    // 3. Collapse and expand parent Examples via ChevronIcon toggle
+    const toggleBtn = folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="收起文件夹 Examples"]')!
+    expect(toggleBtn).toBeTruthy()
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => toggleBtn.click())
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Examples/11"]')).toBeNull()
+    expect(JSON.parse(localStorage.getItem('memos_collapsed_folders') || '[]')).toEqual(['Examples'])
+
+    const expandToggle = folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="展开文件夹 Examples"]')!
+    expect(expandToggle.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => expandToggle.click())
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Examples/11"]')).toBeTruthy()
+
+    // 4. Rename parent Examples -> Demos updates subfolder & memos
+    const currentExamplesBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')]
+      .find((b) => b.querySelector('.main-folder-name')?.textContent === 'Examples')!
+    await act(async () => {
+      currentExamplesBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 120 }))
+    })
+    const renameParentBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')]
+      .find((b) => b.textContent?.includes('重命名文件夹'))!
+    await act(async () => renameParentBtn.click())
+    const renameParentInput = folderSidebar.querySelector<HTMLInputElement>('input[aria-label="重命名文件夹 Examples 输入框"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(renameParentInput, 'Demos')
+      renameParentInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      renameParentInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Demos/11"]')).toBeTruthy()
+    const memosAfterParentRename = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(memosAfterParentRename.some((m: { folder?: string }) => m.folder === 'Demos/11')).toBe(true)
+
+    // 5. Rename subfolder Demos/11 -> Demos/22 edits leaf name only
+    const subBtn = folderSidebar.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Demos/11"] .main-folder-item')!
+    await act(async () => {
+      subBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 140 }))
+    })
+    const renameSubBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')]
+      .find((b) => b.textContent?.includes('重命名文件夹'))!
+    await act(async () => renameSubBtn.click())
+    const renameSubInput = folderSidebar.querySelector<HTMLInputElement>('input[aria-label="重命名文件夹 Demos/11 输入框"]')!
+    expect(renameSubInput.value).toBe('11')
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(renameSubInput, '22')
+      renameSubInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      renameSubInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Demos/22"]')).toBeTruthy()
+
+    // 6. Move subfolder back to root via context menu
+    const renamedSubBtn = folderSidebar.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Demos/22"] .main-folder-item')!
+    await act(async () => {
+      renamedSubBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 140 }))
+    })
+    const moveToRootBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')]
+      .find((b) => b.textContent?.includes('移至根目录'))!
+    expect(moveToRootBtn).toBeTruthy()
+    await act(async () => moveToRootBtn.click())
+    const movedRootWrap = folderSidebar.querySelector<HTMLElement>('.main-folder-row-wrap[data-folder-name="22"]')!
+    expect(movedRootWrap).toBeTruthy()
+    expect(movedRootWrap.dataset.folderDepth).toBe('0')
+
+    // 7. Create a child under Demos again and delete Demos -> deletes both Demos and child while keeping memos
+    const demosBtn = folderSidebar.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Demos"] .main-folder-item')!
+    await act(async () => {
+      demosBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 120 }))
+    })
+    const createSubAgainBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')]
+      .find((b) => b.textContent?.includes('新建子文件夹'))!
+    await act(async () => createSubAgainBtn.click())
+    const subAgainInput = folderSidebar.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(subAgainInput, 'Archive')
+      subAgainInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      folderSidebar.querySelector<HTMLButtonElement>('button[aria-label="确认新建文件夹"]')!.click()
+    })
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Demos/Archive"]')).toBeTruthy()
+
+    const demosBtnForDelete = folderSidebar.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Demos"] .main-folder-item')!
+    await act(async () => {
+      demosBtnForDelete.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 120 }))
+    })
+    const deleteDemosBtn = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="文件夹操作"] button')]
+      .find((b) => b.textContent?.includes('删除文件夹'))!
+    await act(async () => deleteDemosBtn.click())
+    expect(container.querySelector('.delete-confirm-dialog')?.textContent).toContain('子文件夹也会一并删除')
+    const confirmDeleteBtn = [...container.querySelectorAll<HTMLButtonElement>('.delete-confirm-actions button')]
+      .find((b) => b.textContent === '删除文件夹')!
+    await act(async () => confirmDeleteBtn.click())
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Demos"]')).toBeNull()
+    expect(folderSidebar.querySelector('.main-folder-row-wrap[data-folder-name="Demos/Archive"]')).toBeNull()
+    const finalMemos = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(finalMemos).toHaveLength(3)
+  })
+
+  it('supports Plan A multi-select: pre-select, row click, Shift/Cmd shortcuts, batch move, drag-batch, batch delete, and Escape exit', async () => {
+    localStorage.setItem('memos_folders_list', JSON.stringify(['Daily', 'Daily/11月 W3', 'Notes']))
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-d1', path: 'm-d1.md', body: '11.18 周三\n正文1', tags: [], folder: 'Daily', savedAt: '2026-11-18T11:19:00Z' },
+      { id: 'm-d2', path: 'm-d2.md', body: '11.17 周二\n正文2', tags: [], folder: 'Daily', savedAt: '2026-11-17T14:54:00Z' },
+      { id: 'm-d3', path: 'm-d3.md', body: '11.16 周一\n正文3', tags: [], folder: 'Daily', savedAt: '2026-11-16T13:47:00Z' },
+      { id: 'm-n1', path: 'm-n1.md', body: '读书笔记\n正文4', tags: [], folder: 'Notes', savedAt: '2026-11-15T10:00:00Z' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    // 1. Right-click 11.18 周三 -> 多选 -> auto-selects it, hides 新增, shows right-pane batch panel
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>('.main-memo-row')]
+    await act(async () => {
+      rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const multiBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')]
+      .find((b) => b.textContent?.includes('多选'))!
+    await act(async () => multiBtn.click())
+
+    expect(container.querySelector('.main-create-button')).toBeNull()
+    expect(container.querySelector('.main-batch-header')?.textContent).toContain('已选 1 条')
+    expect(container.querySelector('.main-batch-panel')?.textContent).toContain('已选择 1 条 Memo')
+
+    // 2. Click entire row 11.17 周二 toggles selection without needing to hit checkbox
+    await act(async () => rows()[1].click())
+    expect(container.querySelector('.main-batch-header')?.textContent).toContain('已选 2 条')
+    expect(container.querySelector('.main-batch-panel')?.textContent).toContain('已选择 2 条 Memo')
+
+    // 3. Batch move target defaults to child subfolder Daily / 11月 W3 -> click 移动到此文件夹
+    const moveTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="目标文件夹"]')!
+    expect(moveTrigger.textContent).toContain('Daily / 11月 W3')
+    const batchMoveBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-batch-panel button')]
+      .find((b) => b.textContent === '移动')!
+    await act(async () => batchMoveBtn.click())
+
+    const afterMove = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(afterMove.find((m: { id: string }) => m.id === 'm-d1')?.folder).toBe('Daily/11月 W3')
+    expect(afterMove.find((m: { id: string }) => m.id === 'm-d2')?.folder).toBe('Daily/11月 W3')
+    expect(afterMove.find((m: { id: string }) => m.id === 'm-d3')?.folder).toBe('Daily')
+    // Since all selected items left Daily, multi-select exits cleanly
+    expect(container.querySelector('.main-batch-panel')).toBeNull()
+
+    // 4. Switch to Daily/11月 W3, use Shift+Click to enter multi-select across both memos, then Escape exits
+    const subFolderBtn = container.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Daily/11月 W3"] .main-folder-item')!
+    await act(async () => subFolderBtn.click())
+    expect(rows()).toHaveLength(2)
+    await act(async () => {
+      rows()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    })
+    expect(container.querySelector('.main-batch-header')?.textContent).toContain('已选 2 条')
+
+    // Drag multi-selected memos directly onto Notes folder in left sidebar
+    const notesWrap = container.querySelector<HTMLElement>('.main-folder-row-wrap[data-folder-name="Notes"]')!
+    const dragTransfer = {
+      setData: vi.fn(),
+      getData: (type: string) => (type === 'text/plain' ? 'm-d1.md' : ''),
+    }
+    const dragStart = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragStart, 'dataTransfer', { value: dragTransfer })
+    const dragOver = new Event('dragover', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragOver, 'dataTransfer', { value: dragTransfer })
+    const dropEv = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(dropEv, 'dataTransfer', { value: dragTransfer })
+    await act(async () => rows()[0].dispatchEvent(dragStart))
+    await act(async () => notesWrap.dispatchEvent(dragOver))
+    await act(async () => notesWrap.dispatchEvent(dropEv))
+
+    const afterDragMove = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(afterDragMove.find((m: { id: string }) => m.id === 'm-d1')?.folder).toBe('Notes')
+    expect(afterDragMove.find((m: { id: string }) => m.id === 'm-d2')?.folder).toBe('Notes')
+
+    // 5. Switch to Notes, Cmd+Click to multi-select 2 items, Escape exits, then re-enter & batch delete
+    const notesBtn = container.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Notes"] .main-folder-item')!
+    await act(async () => notesBtn.click())
+    expect(rows()).toHaveLength(3)
+    await act(async () => {
+      rows()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))
+    })
+    expect(container.querySelector('.main-batch-header')?.textContent).toContain('已选 2 条')
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(container.querySelector('.main-batch-panel')).toBeNull()
+
+    await act(async () => {
+      rows()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))
+    })
+    const batchDeleteBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-batch-panel button')]
+      .find((b) => b.textContent?.includes('删除所选'))!
+    await act(async () => batchDeleteBtn.click())
+    const confirmDeleteBtn = [...container.querySelectorAll<HTMLButtonElement>('.delete-confirm-actions button')]
+      .find((b) => b.textContent === '确认删除')!
+    await act(async () => confirmDeleteBtn.click())
+
+    const afterBatchDelete = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(afterBatchDelete).toHaveLength(2)
+    expect(container.querySelector('.main-batch-panel')).toBeNull()
+  })
+
+  it('expands top-right search reliably and searches across all folders and tags even from an empty parent folder', async () => {
+    localStorage.setItem('memos_folders', JSON.stringify(['Daily', 'Daily/11月/11月 W3', 'Notes']))
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      {
+        id: 'm-sub',
+        path: 'm-sub.md',
+        body: '11.18 周三\n商业化思考',
+        folder: 'Daily/11月/11月 W3',
+        tags: ['工作复盘'],
+        savedAt: '2026-11-18T11:19:00.000Z',
+      },
+      {
+        id: 'm-notes',
+        path: 'm-notes.md',
+        body: '新能源汽车选购\n日常使用视角',
+        folder: 'Notes',
+        tags: ['买车'],
+        savedAt: '2026-11-17T11:26:00.000Z',
+      },
+    ]))
+
+    await act(async () => root.render(<MainInterface />))
+    // Defaults to first folder ("Daily"), which has 0 direct memos
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(0)
+
+    // Clicking the collapsed search icon button expands .main-search
+    const searchIconBtn = container.querySelector<HTMLButtonElement>('.main-search-icon-btn')!
+    await act(async () => searchIconBtn.click())
+    expect(container.querySelector('.main-search')?.classList.contains('is-expanded')).toBe(true)
+
+    // Searching finds memo in another folder, shows its folder badge, and highlights matched text
+    const input = container.querySelector<HTMLInputElement>('.main-search input')!
+    await act(async () => typeInto(input, '新能源汽车'))
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row strong')?.textContent).toContain('新能源汽车选购')
+    expect(container.querySelector('.main-memo-row strong mark.memo-hl-find')?.textContent).toBe('新能源汽车')
+    expect(container.querySelector('.main-memo-row-folder')?.textContent).toBe('Notes')
+
+    // Searching body text shows highlighted snippet in list and highlights inside editor layer
+    await act(async () => typeInto(input, '商业化'))
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row-snippet mark.memo-hl-find')?.textContent).toBe('商业化')
+    expect(container.querySelector('.main-edit-highlight-layer mark.memo-hl-find')?.textContent).toBe('商业化')
+
+    // Searching by tag finds nested subfolder memo
+    await act(async () => typeInto(input, '工作复盘'))
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row-folder')?.textContent).toBe('Daily / 11月 / 11月 W3')
+
+    // Clicking clear resets query back to the active folder view
+    const clearBtn = container.querySelector<HTMLButtonElement>('.main-search-clear')!
+    await act(async () => clearBtn.click())
+    expect(input.value).toBe('')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(0)
+
+    // Clicking a folder clears an active search query
+    await act(async () => typeInto(input, '商业化'))
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    const notesFolderBtn = container.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Notes"] .main-folder-item')!
+    await act(async () => notesFolderBtn.click())
+    expect(input.value).toBe('')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+    expect(container.querySelector('.main-memo-row strong')?.textContent).toContain('新能源汽车选购')
+  })
+
+  it('supports multi-match navigation, Enter stepping, and expandable match list for long memos', async () => {
+    localStorage.setItem('memos_folders', JSON.stringify(['Notes']))
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      {
+        id: 'm-long',
+        path: 'm-long.md',
+        body: '电池选购指南\n第一段：看电池续航与快充。\n第二段：对比不同电池寿命。\n第三段：冬天电池衰减实测。',
+        folder: 'Notes',
+        tags: [],
+        savedAt: '2026-11-18T10:00:00.000Z',
+      },
+    ]))
+
+    await act(async () => root.render(<MainInterface />))
+    const input = container.querySelector<HTMLInputElement>('.main-search input')!
+    await act(async () => typeInto(input, '电池'))
+
+    // Left list shows match count badge ("4 处")
+    expect(container.querySelector('.main-memo-match-count')?.textContent).toBe('4 处')
+
+    // Right jump bar shows "第 1 / 4 处"
+    const countBtn = container.querySelector<HTMLButtonElement>('.main-search-jump-count-btn')!
+    expect(countBtn.textContent).toContain('第 1 / 4 处')
+
+    // Pressing Enter in top search input steps to match #2 (first body match -> active orange mark in editor)
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(countBtn.textContent).toContain('第 2 / 4 处')
+    expect(container.querySelector('.main-edit-highlight-layer .memo-hl-find.is-active')?.textContent).toBe('电池')
+
+    // Clicking next button steps to match #3; Shift+Enter steps back to #2
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-search-jump-bar [aria-label="下一处匹配"]')!.click())
+    expect(countBtn.textContent).toContain('第 3 / 4 处')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }))
+    })
+    expect(countBtn.textContent).toContain('第 2 / 4 处')
+
+    // Clicking match count opens all 4 match snippets; clicking the 4th jumps directly to match #4 and closes list
+    await act(async () => countBtn.click())
+    const matchItems = container.querySelectorAll<HTMLButtonElement>('.main-search-match-item')
+    expect(matchItems).toHaveLength(4)
+    expect(matchItems[0].textContent).toContain('标题')
+    expect(matchItems[3].textContent).toContain('第 4 行')
+    expect(matchItems[3].textContent).toContain('冬天电池衰减实测')
+    await act(async () => matchItems[3].click())
+    expect(countBtn.textContent).toContain('第 4 / 4 处')
+    expect(container.querySelector('.main-search-match-list')).toBeNull()
+  })
+
+  it('auto-scrolls down 8 lines when pressing Enter on the bottom visible line of a Memo (plain text and list item)', async () => {
+    const lines = Array.from({ length: 20 }, (_, i) => (i === 19 ? '- 最后一行待办' : `第 ${i + 1} 行内容`)).join('\n')
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      {
+        id: 'memo-enter-scroll',
+        path: '2026-11-25-140000.md',
+        body: `长文标题\n${lines}`,
+        folder: 'Notes',
+        tags: [],
+        savedAt: '2026-11-25T14:00:00.000Z',
+      },
+    ]))
+
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()!
+        cb(0)
+      }
+    }
+
+    try {
+      await act(async () => root.render(<MainInterface />))
+      const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+      const highlight = container.querySelector<HTMLDivElement>('.main-edit-highlight-layer')!
+      expect(textarea).not.toBeNull()
+      expect(highlight).not.toBeNull()
+
+      textarea.style.paddingTop = '16px'
+      textarea.style.paddingBottom = '248px'
+      textarea.style.lineHeight = '28px'
+      textarea.style.fontSize = '17px'
+      Object.defineProperty(textarea, 'clientHeight', { value: 600, configurable: true })
+      Object.defineProperty(textarea, 'scrollHeight', { value: 16 + 21 * 28 + 248, configurable: true })
+      textarea.scrollTop = 0
+      highlight.scrollTop = 0
+
+      // 1) List item Enter on bottom visible line (line 20 -> line 21)
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+      await act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      flushRaf()
+      expect(textarea.value.endsWith('\n- ')).toBe(true)
+      expect(textarea.scrollTop).toBe(252)
+      expect(highlight.scrollTop).toBe(252)
+
+      // 2) Plain text Enter on next bottom visible line (line 29 -> line 30)
+      const moreLines = Array.from({ length: 29 }, (_, i) => `普通第 ${i + 1} 行`).join('\n')
+      await act(async () => typeInto(textarea, moreLines))
+      Object.defineProperty(textarea, 'scrollHeight', { value: 16 + 30 * 28 + 248, configurable: true })
+      textarea.scrollTop = 252
+      highlight.scrollTop = 252
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+
+      await act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        typeInto(textarea, `${moreLines}\n`)
+      })
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+      flushRaf()
+      expect(textarea.scrollTop).toBe(504)
+      expect(highlight.scrollTop).toBe(504)
+    } finally {
+      rafSpy.mockRestore()
+    }
   })
 })

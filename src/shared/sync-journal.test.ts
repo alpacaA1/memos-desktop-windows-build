@@ -72,4 +72,14 @@ describe('sync journal projection', () => {
     const result = projectSyncJournal(changes.reverse())
     expect(result.records).toMatchObject([{ value: { body: '版本 12000' } }])
   })
+
+  it('accepts nested subfolder paths on Memo records and rejects malformed paths', () => {
+    const validNested = { ...put('a1', 'mac', 1, [], '内容'), value: { ...memo('内容'), folder: 'Examples/11/草稿' } }
+    expect(parseSyncChange(validNested)).toEqual(validNested)
+    expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples//11' } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: '/Examples' } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples/' } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples/../11' } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples\\11' } })).toThrow('字段无效')
+  })
 })

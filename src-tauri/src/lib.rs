@@ -1,16 +1,24 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use tauri::menu::{Menu, MenuItem};
+#[cfg(target_os = "macos")]
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(all(not(target_os = "android"), not(target_os = "macos")))]
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+#[cfg(not(target_os = "android"))]
 use tauri::tray::TrayIconBuilder;
-use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, Window,
-};
+use tauri::{AppHandle, Manager};
+#[cfg(not(target_os = "android"))]
+use tauri::{Emitter, LogicalPosition, LogicalSize, WebviewUrl, WebviewWindowBuilder, Window};
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_autostart::ManagerExt;
 
 mod sync_queue;
 mod photo_store;
 mod backup_restore;
+mod backup_transfer;
+#[cfg(windows)]
+mod windows_private;
 mod periodic_backup;
 mod recovery_activation;
 mod remote_journal;
@@ -18,21 +26,38 @@ mod webdav_pull;
 mod webdav_photos;
 mod webdav_upload;
 mod webdav_credentials;
-#[cfg(debug_assertions)]
+mod cloudflare_sync;
+#[cfg(not(target_os = "android"))]
+mod webdav_proxy;
+#[cfg(not(target_os = "android"))]
+mod return_store;
+#[cfg(not(target_os = "android"))]
+mod global_shortcuts;
+#[cfg(not(target_os = "android"))]
+mod url_import;
+#[cfg(not(target_os = "android"))]
+mod local_update;
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 mod fault_drill;
 
+#[cfg(not(target_os = "android"))]
 const AUTOSTART_FLAG: &str = "--memos-autostart";
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn is_autostart_launch() -> bool {
     std::env::args().any(|arg| arg == AUTOSTART_FLAG)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
     let autostart = app.autolaunch();
@@ -44,6 +69,7 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
     autostart.is_enabled().map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn show_autostart_bubble(app: AppHandle) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or("浮窗不存在")?;
@@ -132,7 +158,7 @@ fn restore_memo_if_missing_at(dir: &Path, filename: &str, content: &str) -> Resu
     let temporary = dir.join(format!(".restore-{}-{stamp}.tmp", std::process::id()));
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|error| error.to_string())?;
     file.write_all(content.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
-    if let Err(error) = fs::hard_link(&temporary, &path) {
+    if let Err(error) = photo_store::link_or_publish_new(&temporary, &path) {
         if error.kind() == std::io::ErrorKind::AlreadyExists && fs::read(&path).map_err(|error| error.to_string())? == content.as_bytes() { return Ok(false); }
         return Err(error.to_string());
     }
@@ -672,6 +698,112 @@ async fn open_memos_dir(dir: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn open_memos_dir_in_terminal(dir: Option<String>) -> Result<(), String> {
+    let target_dir = resolve_memos_dir(dir);
+    if !target_dir.exists() {
+        let _ = fs::create_dir_all(&target_dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(&target_dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "cmd", "/K", &format!("cd /d \"{}\"", target_dir.to_string_lossy())])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("x-terminal-emulator")
+            .arg("--working-directory")
+            .arg(&target_dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn reveal_local_memo(dir: Option<String>, filename: String) -> Result<(), String> {
+    if !is_memo_filename(&filename) {
+        return Err("无效的 Memo 文件名".into());
+    }
+    let target_dir = resolve_memos_dir(dir);
+    let file_path = target_dir.join(&filename);
+    if !file_path.exists() {
+        return Err("文件尚未落盘或已被移动".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&file_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", file_path.to_string_lossy()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(parent) = file_path.parent() {
+            std::process::Command::new("xdg-open")
+                .arg(parent)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_local_memo_external(dir: Option<String>, filename: String) -> Result<(), String> {
+    if !is_memo_filename(&filename) {
+        return Err("无效的 Memo 文件名".into());
+    }
+    let target_dir = resolve_memos_dir(dir);
+    let file_path = target_dir.join(&filename);
+    if !file_path.exists() {
+        return Err("文件尚未落盘或已被移动".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&file_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .creation_flags(0x08000000)
+            .args(["/C", "start", "", &file_path.to_string_lossy()])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&file_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 #[derive(Default)]
 pub struct PanelAnchorState {
     // (orig_bubble_x, orig_bubble_y, expanded_x, expanded_y)
@@ -679,6 +811,7 @@ pub struct PanelAnchorState {
     expanded_size: std::sync::Mutex<Option<(f64, f64)>>,
 }
 
+#[cfg(not(target_os = "android"))]
 fn keep_window_in_screen(window: &Window, width: f64, height: f64) {
     let scale = window.scale_factor().unwrap_or(1.0);
     if let Ok(Some(monitor)) = window.current_monitor() {
@@ -706,6 +839,7 @@ fn keep_window_in_screen(window: &Window, width: f64, height: f64) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_panel_state(
     window: Window,
@@ -784,6 +918,7 @@ async fn set_panel_state(
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_window_size(window: Window, width: f64, height: f64) -> Result<(), String> {
     keep_window_in_screen(&window, width, height);
@@ -792,11 +927,13 @@ async fn set_window_size(window: Window, width: f64, height: f64) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn hide_window(window: Window) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_window_position(window: Window) -> Result<(f64, f64), String> {
     let scale = window.scale_factor().unwrap_or(1.0);
@@ -805,6 +942,7 @@ async fn get_window_position(window: Window) -> Result<(f64, f64), String> {
     Ok((log_pos.x, log_pos.y))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_window_position(window: Window, x: f64, y: f64) -> Result<(), String> {
     window
@@ -812,11 +950,13 @@ async fn set_window_position(window: Window, x: f64, y: f64) -> Result<(), Strin
         .map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn start_drag(window: Window) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_always_on_top(app: AppHandle, always_on_top: bool) -> Result<(), String> {
     let window = app
@@ -829,6 +969,7 @@ async fn set_always_on_top(app: AppHandle, always_on_top: bool) -> Result<(), St
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn toggle_window_visibility(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
@@ -842,15 +983,42 @@ async fn toggle_window_visibility(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_main_interface(app: AppHandle) -> Result<(), String> {
+    open_library_window(app, false).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn open_plan_source_url(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| "来源链接无效")?;
+    if !["http", "https"].contains(&parsed.scheme()) || parsed.host_str().is_none()
+        || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("仅支持 http 或 https 来源链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open").arg(parsed.as_str()).spawn().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", parsed.as_str()]).spawn().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    std::process::Command::new("xdg-open").arg(parsed.as_str()).spawn().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+async fn open_library_window(app: AppHandle, return_page: bool) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("library") {
+        if return_page {
+            app.emit_to("library", "memos_open_return", ()).map_err(|e| e.to_string())?;
+        }
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
     }
 
-    let builder = WebviewWindowBuilder::new(&app, "library", WebviewUrl::App("index.html?view=library".into()))
+    let url = if return_page { "index.html?view=library&page=return" } else { "index.html?view=library" };
+    let builder = WebviewWindowBuilder::new(&app, "library", WebviewUrl::App(url.into()))
         .disable_drag_drop_handler()
         .title("Memos")
         .inner_size(1100.0, 760.0)
@@ -864,6 +1032,7 @@ async fn open_main_interface(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn show_capture_window(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
@@ -873,12 +1042,77 @@ async fn show_capture_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn open_return_window(app: AppHandle, reflect: bool) -> Result<(), String> {
+    if reflect { return open_library_window(app, true).await; }
+    let (label, url) = ("return-capture", "index.html?view=return-capture");
+    if let Some(window) = app.get_webview_window(label) {
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
+        .disable_drag_drop_handler()
+        .title("Return / 回来")
+        .inner_size(460.0, 320.0)
+        .min_inner_size(360.0, 280.0)
+        .always_on_top(true)
+        .center();
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    let window = builder.build().map_err(|e| e.to_string())?;
+    let retained = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            // Keep the capture draft when closing to the tray.
+            api.prevent_close();
+            let _ = retained.hide();
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct TodoWeekdaysMenuState {
+    #[cfg(target_os = "macos")]
+    items: std::sync::Mutex<Vec<(u8, CheckMenuItem<tauri::Wry>)>>,
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn sync_todo_weekdays_menu(
+    state: tauri::State<'_, TodoWeekdaysMenuState>,
+    days: Vec<u8>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let guard = state
+            .items
+            .lock()
+            .map_err(|_| "menu state poisoned".to_string())?;
+        for (day, item) in guard.iter() {
+            let checked = days.contains(day);
+            let _ = item.set_checked(checked);
+            let _ = item.set_enabled(!(days.len() == 1 && checked));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, days);
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(PanelAnchorState::default())
+        .manage(TodoWeekdaysMenuState::default())
         .manage(sync_queue::SyncQueueState::default())
+        .manage(backup_transfer::BackupTransferState::default())
         .manage(periodic_backup::PeriodicBackupState::default())
+        .manage(return_store::ReturnStoreState::default())
+        .manage(global_shortcuts::ShortcutState::default())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_FLAG]),
@@ -903,21 +1137,173 @@ pub fn run() {
             }
 
             #[cfg(target_os = "macos")]
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+            {
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                let app_submenu = Submenu::with_items(
+                    app,
+                    "Memos",
+                    true,
+                    &[
+                        &PredefinedMenuItem::about(app, Some("关于 Memos"), None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::services(app, Some("服务"))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::hide(app, Some("隐藏 Memos"))?,
+                        &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
+                        &PredefinedMenuItem::show_all(app, Some("全部显示"))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::quit(app, Some("退出 Memos"))?,
+                    ],
+                )?;
+                let file_submenu = Submenu::with_items(
+                    app,
+                    "文件",
+                    true,
+                    &[&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?],
+                )?;
+                let edit_submenu = Submenu::with_items(
+                    app,
+                    "编辑",
+                    true,
+                    &[
+                        &PredefinedMenuItem::undo(app, Some("撤销"))?,
+                        &PredefinedMenuItem::redo(app, Some("重做"))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::cut(app, Some("剪切"))?,
+                        &PredefinedMenuItem::copy(app, Some("拷贝"))?,
+                        &PredefinedMenuItem::paste(app, Some("粘贴"))?,
+                        &PredefinedMenuItem::select_all(app, Some("全选"))?,
+                    ],
+                )?;
+                let weekday_workdays = MenuItem::with_id(
+                    app,
+                    "todo_weekdays_workdays",
+                    "工作日",
+                    true,
+                    None::<&str>,
+                )?;
+                let weekday_all =
+                    MenuItem::with_id(app, "todo_weekdays_all", "整周", true, None::<&str>)?;
+                let weekday_1 =
+                    CheckMenuItem::with_id(app, "todo_weekday_1", "周一", true, true, None::<&str>)?;
+                let weekday_2 =
+                    CheckMenuItem::with_id(app, "todo_weekday_2", "周二", true, true, None::<&str>)?;
+                let weekday_3 =
+                    CheckMenuItem::with_id(app, "todo_weekday_3", "周三", true, true, None::<&str>)?;
+                let weekday_4 =
+                    CheckMenuItem::with_id(app, "todo_weekday_4", "周四", true, true, None::<&str>)?;
+                let weekday_5 =
+                    CheckMenuItem::with_id(app, "todo_weekday_5", "周五", true, true, None::<&str>)?;
+                let weekday_6 =
+                    CheckMenuItem::with_id(app, "todo_weekday_6", "周六", true, true, None::<&str>)?;
+                let weekday_0 =
+                    CheckMenuItem::with_id(app, "todo_weekday_0", "周日", true, true, None::<&str>)?;
+                if let Ok(mut guard) = app.state::<TodoWeekdaysMenuState>().items.lock() {
+                    *guard = vec![
+                        (1, weekday_1.clone()),
+                        (2, weekday_2.clone()),
+                        (3, weekday_3.clone()),
+                        (4, weekday_4.clone()),
+                        (5, weekday_5.clone()),
+                        (6, weekday_6.clone()),
+                        (0, weekday_0.clone()),
+                    ];
+                }
+                let weekdays_submenu = Submenu::with_items(
+                    app,
+                    "显示日期",
+                    true,
+                    &[
+                        &weekday_workdays,
+                        &weekday_all,
+                        &PredefinedMenuItem::separator(app)?,
+                        &weekday_1,
+                        &weekday_2,
+                        &weekday_3,
+                        &weekday_4,
+                        &weekday_5,
+                        &weekday_6,
+                        &weekday_0,
+                    ],
+                )?;
+                let view_submenu = Submenu::with_items(
+                    app,
+                    "视图",
+                    true,
+                    &[
+                        &weekdays_submenu,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::fullscreen(app, Some("进入全屏"))?,
+                    ],
+                )?;
+                let window_submenu = Submenu::with_items(
+                    app,
+                    "窗口",
+                    true,
+                    &[
+                        &PredefinedMenuItem::minimize(app, Some("最小化"))?,
+                        &PredefinedMenuItem::maximize(app, Some("缩放"))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::close_window(app, Some("关闭窗口"))?,
+                    ],
+                )?;
+                let help_submenu = Submenu::with_items(app, "帮助", true, &[])?;
+                let app_menu = Menu::with_items(
+                    app,
+                    &[
+                        &app_submenu,
+                        &file_submenu,
+                        &edit_submenu,
+                        &view_submenu,
+                        &window_submenu,
+                        &help_submenu,
+                    ],
+                )?;
+                app.set_menu(app_menu)?;
+                app.on_menu_event(|app, event| {
+                    let id = event.id().as_ref();
+                    if id == "todo_weekdays_workdays" {
+                        let _ = app.emit("memos_todo_weekdays_action", "workdays");
+                    } else if id == "todo_weekdays_all" {
+                        let _ = app.emit("memos_todo_weekdays_action", "all");
+                    } else if let Some(day_str) = id.strip_prefix("todo_weekday_") {
+                        let _ = app.emit("memos_todo_weekdays_action", format!("toggle:{day_str}"));
+                    }
+                });
+            }
+
+            global_shortcuts::init(app.handle());
 
             // 系统托盘菜单
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "显示/隐藏 Memos", true, None::<&str>)?;
             let show_main_item = MenuItem::with_id(app, "show_main", "显示主界面", true, None::<&str>)?;
+            let return_item = MenuItem::with_id(app, "return", "Return / 回来", true, None::<&str>)?;
+            let return_separator = PredefinedMenuItem::separator(app)?;
+            let quit_separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &show_main_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&toggle_item, &show_main_item, &return_separator, &return_item, &quit_separator, &quit_item])?;
 
-            let tray_rgba = include_bytes!("../icons/tray-icon.rgba");
-            let tray_icon = tauri::image::Image::new(tray_rgba, 32, 32);
+            #[cfg(target_os = "macos")]
+            let tray_builder = {
+                let tray_rgba = include_bytes!("../icons/tray-icon.rgba");
+                let tray_icon = tauri::image::Image::new(tray_rgba, 32, 32);
+                TrayIconBuilder::new().icon(tray_icon).icon_as_template(true)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let tray_builder = {
+                let tray_icon = app
+                    .default_window_icon()
+                    .cloned()
+                    .map(tauri::image::Image::to_owned)
+                    .unwrap_or_else(|| {
+                        let tray_rgba = include_bytes!("../icons/tray-icon.rgba");
+                        tauri::image::Image::new(tray_rgba, 32, 32)
+                    });
+                TrayIconBuilder::new().icon(tray_icon)
+            };
 
-            let _tray = TrayIconBuilder::new()
-                .icon(tray_icon)
-                .icon_as_template(true)
+            let _tray = tray_builder
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -930,6 +1316,14 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             if let Err(error) = open_main_interface(app).await {
                                 eprintln!("[memos-desktop] 打开主界面失败: {error}");
+                            }
+                        });
+                    }
+                    "return" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = open_return_window(app, false).await {
+                                eprintln!("[memos-desktop] 打开 Return 失败: {error}");
                             }
                         });
                     }
@@ -963,7 +1357,14 @@ pub fn run() {
             hide_window,
             toggle_window_visibility,
             open_main_interface,
+            open_plan_source_url,
             show_capture_window,
+            open_return_window,
+            return_store::read_return_store,
+            return_store::commit_return_entry,
+            return_store::export_return_backup,
+            return_store::preview_return_backup,
+            return_store::restore_return_backup,
             get_default_memos_dir,
             list_local_memo_files,
             begin_local_backup,
@@ -971,6 +1372,9 @@ pub fn run() {
             finish_local_backup,
             verify_latest_local_backup,
             backup_restore::list_local_backups,
+            backup_transfer::export_local_backup,
+            backup_transfer::import_external_backup,
+            backup_transfer::export_memo_files,
             backup_restore::preview_local_backup,
             backup_restore::restore_local_backup,
             backup_restore::reserve_local_backup_restore,
@@ -991,7 +1395,14 @@ pub fn run() {
             webdav_pull::pull_webdav_changes,
             webdav_credentials::get_webdav_credential_status,
             webdav_credentials::save_webdav_credentials,
+            webdav_credentials::verify_webdav_credentials,
             webdav_credentials::clear_webdav_credentials,
+            cloudflare_sync::get_cloudflare_credential_status,
+            cloudflare_sync::save_cloudflare_credentials,
+            cloudflare_sync::clear_cloudflare_credentials,
+            cloudflare_sync::verify_cloudflare_credentials,
+            cloudflare_sync::upload_pending_cloudflare_changes,
+            cloudflare_sync::pull_cloudflare_changes,
             sync_queue::read_local_record_store,
             sync_queue::initialize_local_record_store,
             sync_queue::commit_local_record_changes,
@@ -1000,10 +1411,20 @@ pub fn run() {
             delete_local_memo,
             delete_local_memo_if_deleted,
             open_memos_dir,
+            open_memos_dir_in_terminal,
+            reveal_local_memo,
+            open_local_memo_external,
             is_autostart_launch,
             get_autostart_enabled,
             set_autostart_enabled,
-            show_autostart_bubble
+            show_autostart_bubble,
+            global_shortcuts::get_capture_shortcut_status,
+            global_shortcuts::set_capture_shortcuts,
+            global_shortcuts::set_capture_shortcut_recording,
+            url_import::import_url_markdown,
+            local_update::check_local_update,
+            local_update::install_local_update,
+            sync_todo_weekdays_menu
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1020,3 +1441,7 @@ pub fn run() {
     #[cfg(not(target_os = "macos"))]
     app.run(|_, _| {});
 }
+
+#[cfg(target_os = "android")]
+#[tauri::mobile_entry_point]
+pub fn run() { android::run(); }

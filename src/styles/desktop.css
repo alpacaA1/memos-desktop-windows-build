@@ -4,19 +4,19 @@
  */
 
 :root {
-  --desktop-bg: oklch(0.995 0.004 90);
-  --desktop-card-bg: oklch(0.995 0.004 90);
-  --desktop-border: oklch(0.67 0.008 85 / 0.22);
-  --desktop-subview-bg: oklch(0.985 0.006 90);
-  --desktop-shadow: 0 12px 32px rgba(35, 32, 26, 0.16), 0 2px 8px rgba(35, 32, 26, 0.06);
+  --desktop-bg: #FDFCF9;
+  --desktop-card-bg: #FDFCF9;
+  --desktop-border: #E8E6DC;
+  --desktop-subview-bg: #F5F4ED;
+  --desktop-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
 [data-theme='dark'] {
-  --desktop-bg: oklch(0.22 0.009 80);
-  --desktop-card-bg: oklch(0.22 0.009 80);
-  --desktop-border: oklch(0.82 0.008 90 / 0.14);
-  --desktop-subview-bg: oklch(0.18 0.008 80);
-  --desktop-shadow: 0 14px 34px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --desktop-bg: #1E1D1B;
+  --desktop-card-bg: #1E1D1B;
+  --desktop-border: #3A3936;
+  --desktop-subview-bg: #282724;
+  --desktop-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.24);
 }
 
 html, body {
@@ -114,7 +114,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--desktop-border);
   cursor: default;
   min-width: 0;
@@ -210,16 +210,21 @@ html, body {
   justify-content: flex-end;
 }
 
+.desktop-body-container .memo-editor.is-todo .memo-actions {
+  justify-content: space-between;
+}
+
 
 
 /* 快捷操作按钮 */
 .desktop-icon-btn {
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 0;
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--secondary-foreground, var(--muted-foreground));
+  opacity: 0.72;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -236,13 +241,16 @@ html, body {
 }
 
 .desktop-icon-btn:hover {
-  background: var(--accent);
+  opacity: 1;
+  background: var(--surface-hover, var(--accent));
   color: var(--foreground);
 }
 
-.desktop-icon-btn.is-active {
-  background: var(--primary);
-  color: #fff;
+.desktop-icon-btn.is-active,
+.desktop-icon-btn[aria-pressed="true"] {
+  opacity: 1;
+  background: var(--interactive-soft);
+  color: var(--ring);
 }
 
 .desktop-icon-btn.is-pin.is-active {

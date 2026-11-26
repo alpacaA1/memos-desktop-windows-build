@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronIcon } from './ChevronIcon'
 
 interface DatePickerProps {
   value?: string
@@ -45,7 +46,7 @@ function monthDays(key: string): string[] {
 
 export function DatePicker({ value, onChange, label, clearable = false, placement = 'below', format = 'full', className = '', open, onOpenChange }: DatePickerProps) {
   const [localOpen, setLocalOpen] = useState(false)
-  const [today] = useState(() => dateKey(new Date()))
+  const [today, setToday] = useState(() => dateKey(new Date()))
   const [month, setMonth] = useState(() => `${(value || today).slice(0, 7)}-01`)
   const wrapRef = useRef<HTMLDivElement>(null)
   const popoverId = useId()
@@ -79,7 +80,9 @@ export function DatePicker({ value, onChange, label, clearable = false, placemen
     }}>
     <button type="button" className={`date-picker-trigger ${isOpen ? 'is-open' : ''}`} aria-label={label}
       aria-expanded={isOpen} aria-controls={isOpen ? popoverId : undefined} onClick={() => {
-        if (!isOpen) setMonth(`${(value || today).slice(0, 7)}-01`)
+        const currentToday = dateKey(new Date())
+        setToday(currentToday)
+        if (!isOpen) setMonth(`${(value || currentToday).slice(0, 7)}-01`)
         setOpen(!isOpen)
       }}>
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -92,8 +95,8 @@ export function DatePicker({ value, onChange, label, clearable = false, placemen
       <div className="date-picker-heading">
         <strong>{calendarDate.getFullYear()}年{calendarDate.getMonth() + 1}月</strong>
         <div>
-          <button type="button" aria-label="上个月" onClick={() => setMonth((current) => shiftMonth(current, -1))}>‹</button>
-          <button type="button" aria-label="下个月" onClick={() => setMonth((current) => shiftMonth(current, 1))}>›</button>
+          <button type="button" aria-label="上个月" onClick={() => setMonth((current) => shiftMonth(current, -1))}><ChevronIcon direction="left" /></button>
+          <button type="button" aria-label="下个月" onClick={() => setMonth((current) => shiftMonth(current, 1))}><ChevronIcon direction="right" /></button>
         </div>
       </div>
       <div className="date-picker-weekdays" aria-hidden="true">{calendarWeekdays.map((day) => <span key={day}>{day}</span>)}</div>

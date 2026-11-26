@@ -721,6 +721,7 @@ mod tests {
                     Err(error) => panic!("本机超时测试服务未收到请求: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut request = [0u8; 4096];
             assert!(stream.read(&mut request).unwrap() > 0);
@@ -759,6 +760,7 @@ mod tests {
                     Err(error) => panic!("本机测试服务未收到请求: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -807,6 +809,7 @@ mod tests {
                     Err(error) => panic!("本机测试服务未收到 PUT: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -865,6 +868,7 @@ mod tests {
                     Err(error) => panic!("本机代理测试服务未收到请求: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut request = Vec::new();
             let mut chunk = [0u8; 1024];

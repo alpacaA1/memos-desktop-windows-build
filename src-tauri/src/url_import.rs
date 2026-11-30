@@ -16,6 +16,8 @@ pub struct ImportedImage {
     pub alt: String,
     pub mime_type: String,
     pub base64_data: String,
+    #[serde(default, skip_serializing)]
+    pub remote_url: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -112,69 +114,233 @@ fn build_extractor_script(port: u16) -> String {
       .trim();
   }
 
-  async function captureImageFromBlock(blockEl, key, index) {
-    if (!blockEl) return null;
-    let img = null;
-    for (let wait = 0; wait < 22; wait++) {
-      img = blockEl.querySelector('img');
-      const src = img ? (img.currentSrc || img.src || '') : '';
-      if (img && src && !src.startsWith('data:image/gif') && img.complete && img.naturalWidth > 32 && img.naturalHeight > 32) {
-        break;
+  function isPlaceholderImageSrc(raw) {
+    if (!raw) return true;
+    const lower = raw.trim().toLowerCase();
+    return (
+      !lower ||
+      lower === 'about:blank' ||
+      lower.startsWith('data:image/gif') ||
+      lower.startsWith('data:image/svg+xml') ||
+      lower.includes('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'.toLowerCase())
+    );
+  }
+
+  function resolveRealImageUrl(img) {
+    if (!img) return '';
+    const candidates = [
+      img.getAttribute('data-src'),
+      img.getAttribute('data-original'),
+      img.getAttribute('data-actualsrc'),
+      img.getAttribute('data-lazy-src'),
+      img.getAttribute('data-croporisrc'),
+      img.currentSrc,
+      img.getAttribute('src'),
+      img.src,
+    ];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const trimmed = String(raw).trim();
+      if (!trimmed || isPlaceholderImageSrc(trimmed)) continue;
+      try {
+        return new URL(trimmed, location.href).href;
+      } catch (_) {
+        return trimmed;
       }
-      await sleep(150);
     }
-    if (!img) return null;
-    const src = img.currentSrc || img.src || '';
-    if (!src || img.naturalWidth <= 32 || img.naturalHeight <= 32) return null;
+    return '';
+  }
+
+  function isDecorativeArticleImg(img) {
+    if (!img) return true;
+    const cls = (img.className && typeof img.className === 'string' ? img.className : '').toLowerCase();
+    const id = (img.id || '').toLowerCase();
+    if (
+      cls.includes('we-emoji') ||
+      cls.includes('qr_code') ||
+      cls.includes('wx_qrcode') ||
+      cls.includes('reward_qrcode') ||
+      cls.includes('avatar') ||
+      id.includes('qr_code') ||
+      id.includes('weapp_code')
+    ) {
+      return true;
+    }
+    const url = resolveRealImageUrl(img).toLowerCase();
+    if (!url) return false;
+    return (
+      url.includes('/we-emoji/') ||
+      url.includes('/emoji/') ||
+      url.includes('twemoji') ||
+      url.includes('/mp/qrcode')
+    );
+  }
+
+  function drawDrawableToJpegBase64(drawable) {
+    const natW = drawable.naturalWidth || drawable.width || 0;
+    const natH = drawable.naturalHeight || drawable.height || 0;
+    if (natW <= 32 || natH <= 32) return null;
+    const maxDim = 1440;
+    let w = natW;
+    let h = natH;
+    if (w > maxDim || h > maxDim) {
+      const scale = Math.min(maxDim / w, maxDim / h);
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(drawable, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const prefix = 'data:image/jpeg;base64,';
+    return dataUrl && dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : null;
+  }
+
+  function loadImageWithTimeout(src, withCors, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs || 10000);
+      const probe = new Image();
+      if (withCors) probe.crossOrigin = 'anonymous';
+      probe.onload = () => {
+        clearTimeout(timer);
+        done(probe);
+      };
+      probe.onerror = () => {
+        clearTimeout(timer);
+        done(null);
+      };
+      probe.src = src;
+    });
+  }
+
+  async function captureImageElement(img, key, index) {
+    if (!img || isDecorativeArticleImg(img)) return null;
+
+    let realSrc = resolveRealImageUrl(img);
+    if (!realSrc || realSrc.startsWith('blob:')) {
+      for (let wait = 0; wait < 22; wait++) {
+        realSrc = resolveRealImageUrl(img);
+        const cur = img.currentSrc || img.src || '';
+        if (realSrc && !realSrc.startsWith('blob:')) break;
+        if (realSrc && !isPlaceholderImageSrc(cur) && img.complete && img.naturalWidth > 32 && img.naturalHeight > 32) {
+          break;
+        }
+        await sleep(150);
+      }
+    }
+
+    realSrc = resolveRealImageUrl(img);
+    if (!realSrc || isDecorativeArticleImg(img)) return null;
+
+    const declaredW = Number(img.getAttribute('data-w') || img.getAttribute('width') || 0);
+    const declaredH = Number(img.getAttribute('height') || 0);
+    if ((declaredW > 0 && declaredW <= 32) || (declaredH > 0 && declaredH <= 32)) {
+      return null;
+    }
+
+    const rawAlt = (img.getAttribute('alt') || '').replace(/[\[\]\r\n]+/g, ' ').trim();
+    const alt = (!rawAlt || rawAlt === '飞书文档 - 图片' || rawAlt === 'image' || rawAlt === '图片')
+      ? `配图 ${index}`
+      : rawAlt;
+
+    const currentLoadedSrc = img.currentSrc || img.src || '';
+    if (!isPlaceholderImageSrc(currentLoadedSrc) && img.complete) {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0 && (img.naturalWidth <= 32 || img.naturalHeight <= 32)) {
+        return null;
+      }
+      if (img.naturalWidth > 32 && img.naturalHeight > 32) {
+        try {
+          const b64 = drawDrawableToJpegBase64(img);
+          if (b64) {
+            return { key, alt, mimeType: 'image/jpeg', base64Data: b64 };
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (realSrc.startsWith('http://') || realSrc.startsWith('https://') || realSrc.startsWith('blob:')) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+        const resp = await fetch(realSrc, {
+          credentials: realSrc.startsWith('blob:') ? 'include' : 'omit',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (timer) clearTimeout(timer);
+        if (resp.ok) {
+          const blob = await resp.blob();
+          if (blob && blob.size > 64) {
+            const blobUrl = URL.createObjectURL(blob);
+            try {
+              const decoded = await loadImageWithTimeout(blobUrl, false, 8000);
+              if (decoded) {
+                if (decoded.naturalWidth <= 32 || decoded.naturalHeight <= 32) {
+                  return null;
+                }
+                const b64 = drawDrawableToJpegBase64(decoded);
+                if (b64) {
+                  return { key, alt, mimeType: 'image/jpeg', base64Data: b64 };
+                }
+              }
+            } finally {
+              URL.revokeObjectURL(blobUrl);
+            }
+          }
+        }
+      } catch (_) {}
+    }
 
     try {
-      const maxDim = 1440;
-      let w = img.naturalWidth || img.width || 800;
-      let h = img.naturalHeight || img.height || 600;
-      if (w > maxDim || h > maxDim) {
-        const scale = Math.min(maxDim / w, maxDim / h);
-        w = Math.max(1, Math.round(w * scale));
-        h = Math.max(1, Math.round(h * scale));
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(img, 0, 0, w, h);
-      let dataUrl = '';
-      try {
-        dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-      } catch (_) {
-        const corsImg = await new Promise((resolve) => {
-          const probe = new Image();
-          probe.crossOrigin = 'anonymous';
-          probe.onload = () => resolve(probe);
-          probe.onerror = () => resolve(null);
-          probe.src = src;
-        });
-        if (corsImg) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(corsImg, 0, 0, w, h);
-          dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      const corsImg = await loadImageWithTimeout(realSrc, true, 10000);
+      if (corsImg) {
+        if (corsImg.naturalWidth <= 32 || corsImg.naturalHeight <= 32) {
+          return null;
+        }
+        const b64 = drawDrawableToJpegBase64(corsImg);
+        if (b64) {
+          return { key, alt, mimeType: 'image/jpeg', base64Data: b64 };
         }
       }
-      const prefix = 'data:image/jpeg;base64,';
-      if (dataUrl && dataUrl.startsWith(prefix)) {
-        const rawAlt = (img.getAttribute('alt') || '').replace(/[\[\]\r\n]+/g, ' ').trim();
-        const alt = (!rawAlt || rawAlt === '飞书文档 - 图片' || rawAlt === 'image') ? `配图 ${index}` : rawAlt;
-        return {
-          key,
-          alt,
-          mimeType: 'image/jpeg',
-          base64Data: dataUrl.slice(prefix.length),
-        };
-      }
     } catch (_) {}
+
+    if (/^https?:\/\//i.test(realSrc)) {
+      return {
+        key,
+        alt,
+        mimeType: '',
+        base64Data: '',
+        remoteUrl: realSrc,
+      };
+    }
+
     return null;
+  }
+
+  async function captureImageFromBlock(blockEl, key, index) {
+    if (!blockEl) return null;
+    let img = blockEl.tagName && blockEl.tagName.toLowerCase() === 'img'
+      ? blockEl
+      : blockEl.querySelector('img');
+    if (!img) {
+      for (let wait = 0; wait < 22; wait++) {
+        img = blockEl.querySelector('img');
+        if (img) break;
+        await sleep(150);
+      }
+    }
+    if (!img) return null;
+    return captureImageElement(img, key, index);
   }
 
   function findScrollContainer() {
@@ -527,58 +693,406 @@ fn build_extractor_script(port: u16) -> String {
     };
   }
 
-  async function extractGenericArticle() {
-    const root =
-      document.querySelector('article, main, .post-content, .article-content, .entry-content, .markdown-body') ||
-      document.body;
-    const title = (document.querySelector('h1')?.innerText || document.title || '导入的网页文章').trim();
-    const images = [];
-    const lines = [];
-    const nodes = root.querySelectorAll('h1, h2, h3, h4, p, blockquote, pre, ul, ol, hr, img');
+  const BLOCK_TAG_SET = new Set([
+    'p', 'section', 'div', 'article', 'main', 'header', 'figure', 'figcaption',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'ul', 'ol', 'li', 'table', 'hr',
+  ]);
+  const SKIP_TAG_SET = new Set([
+    'script', 'style', 'noscript', 'svg', 'canvas', 'iframe',
+    'mp-style-type', 'mp-common-mpaudio', 'mpvoice', 'qqmusic',
+    'button', 'nav', 'footer', 'aside', 'form', 'input', 'textarea', 'select',
+  ]);
 
-    for (const node of nodes) {
+  function shouldSkipArticleElement(el, rootEl) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName.toLowerCase();
+    if (SKIP_TAG_SET.has(tag)) return true;
+    if (el === rootEl) return false;
+    const id = (el.id || '').toLowerCase();
+    const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+    if (
+      id === 'js_pc_qr_code' ||
+      id === 'js_tags' ||
+      id === 'js_view_source' ||
+      cls.includes('qr_code_pc') ||
+      cls.includes('rich_media_tool') ||
+      cls.includes('wx_follow_context') ||
+      cls.includes('mp_profile_iframe_wrp') ||
+      cls.includes('js_audio_frame')
+    ) {
+      return true;
+    }
+    const inlineStyle = (el.getAttribute('style') || '').toLowerCase();
+    if (/display\s*:\s*none/.test(inlineStyle)) return true;
+    return false;
+  }
+
+  function resolveChildTextStyle(el, inherited) {
+    let bold = Boolean(inherited && inherited.bold);
+    let italic = Boolean(inherited && inherited.italic);
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'b' || tag === 'strong') bold = true;
+    if (tag === 'i' || tag === 'em') italic = true;
+    const style = (el.getAttribute('style') || '').toLowerCase();
+    if (style) {
+      const fw = style.match(/font-weight\s*:\s*([^;]+)/);
+      if (fw) {
+        const v = fw[1].trim();
+        if (v === 'bold' || v === 'bolder' || /^(?:600|700|800|900)$/.test(v)) bold = true;
+        else if (v === 'normal' || v === 'lighter' || /^(?:100|200|300|400|500)$/.test(v)) bold = false;
+      }
+      const fs = style.match(/font-style\s*:\s*([^;]+)/);
+      if (fs) {
+        const v = fs[1].trim();
+        if (v === 'italic' || v === 'oblique') italic = true;
+        else if (v === 'normal') italic = false;
+      }
+    }
+    return { bold, italic };
+  }
+
+  function serializeInlineDomNode(node, state, rootEl) {
+    if (!node) return '';
+    if (node.nodeType === 3) {
+      const raw = (node.nodeValue || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/\u00A0/g, ' ')
+        .replace(/[ \t\r\n]+/g, ' ');
+      if (!raw) return '';
+      const core = raw.trim();
+      if (!core) return ' ';
+      const lead = /^\s/.test(raw) ? ' ' : '';
+      const trail = /\s$/.test(raw) ? ' ' : '';
+      if (state.bold && state.italic) return `${lead}***${core}***${trail}`;
+      if (state.bold) return `${lead}**${core}**${trail}`;
+      if (state.italic) return `${lead}*${core}*${trail}`;
+      return `${lead}${core}${trail}`;
+    }
+    if (node.nodeType !== 1) return '';
+    if (shouldSkipArticleElement(node, rootEl)) return '';
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'img') return '';
+    if (tag === 'br') return '\n';
+    if (tag === 'code') {
+      const t = (node.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+      return t ? '`' + t.replace(/`/g, "'") + '`' : '';
+    }
+    if (tag === 'a') {
+      const nextState = resolveChildTextStyle(node, state);
+      const label = Array.from(node.childNodes)
+        .map((c) => serializeInlineDomNode(c, nextState, rootEl))
+        .join('')
+        .replace(/\*\*\*\*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const href = decodeHref(node.getAttribute('href') || '');
+      if (label && href && !href.toLowerCase().startsWith('javascript:')) {
+        return `[${label}](${href})`;
+      }
+      return label;
+    }
+    const nextState = resolveChildTextStyle(node, state);
+    return Array.from(node.childNodes)
+      .map((c) => serializeInlineDomNode(c, nextState, rootEl))
+      .join('');
+  }
+
+  function finalizeInlineMarkdown(raw) {
+    if (!raw) return '';
+    let out = raw;
+    let prev = '';
+    while (out !== prev) {
+      prev = out;
+      out = out.replace(/\*\*\*\*/g, '');
+    }
+    return out
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1))
+      .join('\n')
+      .trim();
+  }
+
+  function hasChildBlockElement(el, rootEl) {
+    for (const child of el.children) {
+      if (shouldSkipArticleElement(child, rootEl)) continue;
+      const t = child.tagName.toLowerCase();
+      if (BLOCK_TAG_SET.has(t)) return true;
+      if (hasChildBlockElement(child, rootEl)) return true;
+    }
+    return false;
+  }
+
+  function splitInlineNodesAroundImages(nodes, rootEl) {
+    const segments = [];
+    let currentInline = [];
+
+    function walk(node, inherited) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const piece = serializeInlineDomNode(node, inherited, rootEl);
+        if (piece) currentInline.push(piece);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (shouldSkipArticleElement(node, rootEl)) return;
       const tag = node.tagName.toLowerCase();
       if (tag === 'img') {
-        const key = `img_${images.length + 1}`;
-        const wrapper = document.createElement('div');
-        wrapper.appendChild(node.cloneNode(true));
-        const captured = await captureImageFromBlock(node.parentElement || wrapper, key, images.length + 1);
-        if (captured) {
-          images.push(captured);
-          lines.push(`![${captured.alt}](__MEMOS_IMG_${key}__)`);
-        }
-        continue;
+        const flushed = finalizeInlineMarkdown(currentInline.join(''));
+        currentInline = [];
+        if (flushed) segments.push({ kind: 'text', text: flushed });
+        segments.push({ kind: 'img', el: node });
+        return;
       }
-      if (tag === 'hr') {
-        lines.push('---');
-        continue;
+      if (tag === 'br' || tag === 'code' || tag === 'a') {
+        const piece = serializeInlineDomNode(node, inherited, rootEl);
+        if (piece) currentInline.push(piece);
+        return;
       }
-      const text = cleanInlineHtml(node.innerHTML);
-      if (!text) continue;
-      if (tag === 'h1') lines.push(`# ${text}`);
-      else if (tag === 'h2') lines.push(`## ${text}`);
-      else if (tag === 'h3') lines.push(`### ${text}`);
-      else if (tag === 'h4') lines.push(`#### ${text}`);
-      else if (tag === 'blockquote') lines.push(text.split('\n').map((l) => `> ${l}`).join('\n'));
-      else if (tag === 'pre') lines.push('```\n' + (node.innerText || '').trim() + '\n```');
-      else if (tag === 'ul') {
-        const items = Array.from(node.querySelectorAll(':scope > li')).map((li) => `- ${cleanInlineHtml(li.innerHTML)}`);
-        if (items.length) lines.push(items.join('\n'));
-      } else if (tag === 'ol') {
-        const items = Array.from(node.querySelectorAll(':scope > li')).map((li, idx) => `${idx + 1}. ${cleanInlineHtml(li.innerHTML)}`);
-        if (items.length) lines.push(items.join('\n'));
-      } else {
-        lines.push(text);
+      if (!node.querySelector || !node.querySelector('img')) {
+        const piece = serializeInlineDomNode(node, inherited, rootEl);
+        if (piece) currentInline.push(piece);
+        return;
+      }
+      const nextState = resolveChildTextStyle(node, inherited);
+      for (const child of node.childNodes) {
+        walk(child, nextState);
       }
     }
 
+    for (const n of nodes) {
+      walk(n, { bold: false, italic: false });
+    }
+    const tail = finalizeInlineMarkdown(currentInline.join(''));
+    if (tail) segments.push({ kind: 'text', text: tail });
+    return segments;
+  }
+
+  async function extractStructuredArticle(root, docTitle) {
+    const images = [];
+    const lines = [];
+    const seenImgUrls = new Set();
+
+    async function captureImgOnce(imgEl) {
+      if (!imgEl || isDecorativeArticleImg(imgEl)) return null;
+      const resolvedUrl = resolveRealImageUrl(imgEl);
+      if (resolvedUrl && seenImgUrls.has(resolvedUrl)) return null;
+      const key = `img_${images.length + 1}`;
+      const captured = await captureImageElement(imgEl, key, images.length + 1);
+      if (captured) {
+        if (resolvedUrl) seenImgUrls.add(resolvedUrl);
+        images.push(captured);
+        return `![${captured.alt}](__MEMOS_IMG_${key}__)`;
+      }
+      return null;
+    }
+
+    async function emitInlineNodes(nodes, targetLines) {
+      const segments = splitInlineNodesAroundImages(nodes, root);
+      for (const seg of segments) {
+        if (seg.kind === 'img') {
+          const mdImg = await captureImgOnce(seg.el);
+          if (mdImg) targetLines.push(mdImg);
+        } else if (seg.text) {
+          targetLines.push(seg.text);
+        }
+      }
+    }
+
+    async function visitNode(el, targetLines) {
+      if (!el || el.nodeType !== 1 || shouldSkipArticleElement(el, root)) return;
+      const tag = el.tagName.toLowerCase();
+
+      if (tag === 'hr') {
+        targetLines.push('---');
+        return;
+      }
+
+      if (tag === 'img') {
+        const mdImg = await captureImgOnce(el);
+        if (mdImg) targetLines.push(mdImg);
+        return;
+      }
+
+      if (tag === 'pre') {
+        const codeEls = el.querySelectorAll('code');
+        let rawCode = '';
+        if (codeEls.length > 1) {
+          rawCode = Array.from(codeEls).map((c) => c.textContent || '').join('\n');
+        } else {
+          rawCode = el.innerText || el.textContent || '';
+        }
+        const cleanedCode = rawCode.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+$/, '');
+        if (cleanedCode.trim()) {
+          targetLines.push('```\n' + cleanedCode + '\n```');
+        }
+        return;
+      }
+
+      if (tag === 'table') {
+        const rows = Array.from(el.querySelectorAll('tr'));
+        if (rows.length > 0) {
+          const mdRows = rows.map((tr) => {
+            const cells = Array.from(tr.querySelectorAll('th, td')).map((td) =>
+              (td.innerText || td.textContent || '')
+                .replace(/[\u200B-\u200D\uFEFF]/g, '')
+                .replace(/\r?\n+/g, ' ')
+                .replace(/\|/g, '\\|')
+                .trim()
+            );
+            return `| ${cells.join(' | ')} |`;
+          });
+          const colCount = Math.max(1, rows[0].querySelectorAll('th, td').length);
+          const sep = `| ${Array(colCount).fill('---').join(' | ')} |`;
+          mdRows.splice(1, 0, sep);
+          targetLines.push(mdRows.join('\n'));
+        }
+        return;
+      }
+
+      if (tag === 'ul' || tag === 'ol') {
+        const ordered = tag === 'ol';
+        const liNodes = Array.from(el.children).filter((c) => c.tagName && c.tagName.toLowerCase() === 'li');
+        const listItems = [];
+        const trailingMedia = [];
+        let itemIdx = 1;
+        for (const li of liNodes) {
+          const liParts = [];
+          await emitInlineNodes(Array.from(li.childNodes), liParts);
+          const textParts = [];
+          for (const part of liParts) {
+            if (part.startsWith('![')) trailingMedia.push(part);
+            else textParts.push(part.replace(/\n+/g, ' ').trim());
+          }
+          const combined = textParts.filter(Boolean).join(' ').trim();
+          if (combined) {
+            listItems.push(ordered ? `${itemIdx++}. ${combined}` : `- ${combined}`);
+          }
+        }
+        if (listItems.length > 0) targetLines.push(listItems.join('\n'));
+        for (const m of trailingMedia) targetLines.push(m);
+        return;
+      }
+
+      if (tag === 'blockquote') {
+        const innerLines = [];
+        if (hasChildBlockElement(el, root)) {
+          await visitContainerChildren(el, innerLines);
+        } else {
+          await emitInlineNodes(Array.from(el.childNodes), innerLines);
+        }
+        const quoteLines = [];
+        for (const l of innerLines) {
+          if (l.startsWith('![')) {
+            if (quoteLines.length) {
+              targetLines.push(quoteLines.join('\n'));
+              quoteLines.length = 0;
+            }
+            targetLines.push(l);
+          } else {
+            for (const sub of l.split('\n')) {
+              quoteLines.push(`> ${sub}`);
+            }
+          }
+        }
+        if (quoteLines.length) targetLines.push(quoteLines.join('\n'));
+        return;
+      }
+
+      if (/^h[1-6]$/.test(tag)) {
+        const level = Number(tag.slice(1));
+        const hParts = [];
+        await emitInlineNodes(Array.from(el.childNodes), hParts);
+        for (const part of hParts) {
+          if (part.startsWith('![')) {
+            targetLines.push(part);
+          } else {
+            const cleanH = part.replace(/^\*\*(.+)\*\*$/, '$1').replace(/\n+/g, ' ').trim();
+            if (cleanH && cleanH !== docTitle) {
+              targetLines.push(`${'#'.repeat(level)} ${cleanH}`);
+            }
+          }
+        }
+        return;
+      }
+
+      if (hasChildBlockElement(el, root)) {
+        await visitContainerChildren(el, targetLines);
+      } else {
+        await emitInlineNodes(Array.from(el.childNodes), targetLines);
+      }
+    }
+
+    async function visitContainerChildren(container, targetLines) {
+      let inlineBuf = [];
+      for (const child of container.childNodes) {
+        if (child.nodeType === 1) {
+          if (shouldSkipArticleElement(child, root)) continue;
+          const childTag = child.tagName.toLowerCase();
+          if (BLOCK_TAG_SET.has(childTag) || hasChildBlockElement(child, root)) {
+            if (inlineBuf.length > 0) {
+              await emitInlineNodes(inlineBuf, targetLines);
+              inlineBuf = [];
+            }
+            await visitNode(child, targetLines);
+            continue;
+          }
+        }
+        inlineBuf.push(child);
+      }
+      if (inlineBuf.length > 0) {
+        await emitInlineNodes(inlineBuf, targetLines);
+      }
+    }
+
+    await visitContainerChildren(root, lines);
+
     return {
       ok: true,
-      title,
+      title: docTitle,
       markdown: lines.join('\n\n'),
       images,
       sourceUrl: location.href,
     };
+  }
+
+  async function extractWeixinArticle() {
+    for (let i = 0; i < 30; i++) {
+      const contentEl = document.querySelector('#js_content');
+      if (contentEl && (contentEl.children.length > 0 || (contentEl.textContent || '').trim().length > 0)) {
+        break;
+      }
+      await sleep(200);
+    }
+    const root = document.querySelector('#js_content, .rich_media_content');
+    if (!root) {
+      return extractGenericArticle();
+    }
+    const titleEl = document.querySelector('#activity-name, .rich_media_title, h1');
+    const title = (
+      (titleEl && (titleEl.innerText || titleEl.textContent)) ||
+      document.title ||
+      '导入的公众号文章'
+    )
+      .replace(/[\u200B-\u200D\uFEFF\r\n]+/g, ' ')
+      .trim() || '导入的公众号文章';
+
+    return extractStructuredArticle(root, title);
+  }
+
+  async function extractGenericArticle() {
+    const root =
+      document.querySelector('#js_content, article, main, .rich_media_content, .post-content, .article-content, .entry-content, .markdown-body') ||
+      document.body;
+    const title = (
+      document.querySelector('#activity-name, h1')?.innerText ||
+      document.title ||
+      '导入的网页文章'
+    )
+      .replace(/[\u200B-\u200D\uFEFF\r\n]+/g, ' ')
+      .trim() || '导入的网页文章';
+
+    return extractStructuredArticle(root, title);
   }
 
   async function run() {
@@ -587,6 +1101,16 @@ fn build_extractor_script(port: u16) -> String {
         await sleep(200);
       }
       await sleep(1800);
+
+      const isWeixin =
+        /(?:^|\.)mp\.weixin\.qq\.com$/i.test(location.hostname) ||
+        Boolean(document.querySelector('#js_content'));
+
+      if (isWeixin) {
+        const res = await extractWeixinArticle();
+        await sendPayload(res);
+        return;
+      }
 
       const isFeishu =
         location.hostname.includes('feishu.cn') ||
@@ -787,5 +1311,251 @@ pub async fn import_url_markdown(app: AppHandle, url: String) -> Result<UrlImpor
     .map_err(|e| format!("等待导入结果失败: {e}"))?;
 
     let _ = window.close();
-    poll_result
+    match poll_result {
+        Ok(mut result) => {
+            if result.images.iter().any(|img| img.base64_data.is_empty()) {
+                result = tauri::async_runtime::spawn_blocking(move || {
+                    fill_missing_remote_images(&mut result);
+                    result
+                })
+                .await
+                .map_err(|e| format!("下载文章配图失败: {e}"))?;
+            }
+            Ok(result)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+const MAX_IMPORT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+#[cfg(not(target_os = "android"))]
+fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || bytes.len() > MAX_IMPORT_IMAGE_BYTES {
+        return None;
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+#[cfg(not(target_os = "android"))]
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+fn is_allowed_public_image_url(url: &tauri::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if lower.is_empty() || lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !(v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_broadcast()
+                    || v4.is_unspecified())
+            }
+            std::net::IpAddr::V6(v6) => !(v6.is_loopback() || v6.is_unspecified()),
+        };
+    }
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+fn curl_fetch_image_bytes(url: &tauri::Url, referer: Option<&str>) -> Option<Vec<u8>> {
+    let host = url.host_str()?;
+    let mut cmd = std::process::Command::new("curl");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args([
+        "-q",
+        "-fsSL",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-redirs",
+        "4",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "18",
+        "--max-filesize",
+        &MAX_IMPORT_IMAGE_BYTES.to_string(),
+        "-A",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+    ]);
+    if let Ok(Some(proxy)) = crate::webdav_proxy::system_proxy_for(host) {
+        cmd.args(["--proxy", &proxy]);
+    }
+    if let Some(r) = referer {
+        if !r.is_empty() {
+            cmd.args(["-e", r]);
+        }
+    }
+    cmd.arg(url.as_str());
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(output.stdout)
+}
+
+#[cfg(not(target_os = "android"))]
+fn download_remote_image(raw_url: &str, source_url: &str) -> Option<(&'static str, String)> {
+    let parsed = tauri::Url::parse(raw_url.trim()).ok()?;
+    if !is_allowed_public_image_url(&parsed) {
+        return None;
+    }
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let is_weixin_cdn = host.ends_with("qpic.cn") || host.ends_with("qq.com");
+    let valid_source_ref = tauri::Url::parse(source_url.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(|u| u.to_string());
+
+    let attempts: [Option<&str>; 2] = if is_weixin_cdn {
+        [None, valid_source_ref.as_deref()]
+    } else {
+        [valid_source_ref.as_deref(), None]
+    };
+
+    for referer in attempts {
+        if let Some(bytes) = curl_fetch_image_bytes(&parsed, referer) {
+            if let Some(mime) = detect_image_mime(&bytes) {
+                if bytes.len() > 64 {
+                    return Some((mime, encode_base64(&bytes)));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "android"))]
+fn strip_unresolved_image_placeholder(markdown: &str, alt: &str, key: &str) -> String {
+    let exact = format!("![{alt}](__MEMOS_IMG_{key}__)");
+    let mut cleaned = markdown.replace(&exact, "");
+    let token = format!("(__MEMOS_IMG_{key}__)");
+    while let Some(pos) = cleaned.find(&token) {
+        if let Some(bang) = cleaned[..pos].rfind("![") {
+            if !cleaned[bang..pos].contains('\n') {
+                cleaned.replace_range(bang..pos + token.len(), "");
+                continue;
+            }
+        }
+        break;
+    }
+    while cleaned.contains("\n\n\n") {
+        cleaned = cleaned.replace("\n\n\n", "\n\n");
+    }
+    cleaned.trim().to_string()
+}
+
+#[cfg(not(target_os = "android"))]
+fn fill_missing_remote_images(result: &mut UrlImportResult) {
+    let source_url = result.source_url.clone();
+    let mut retained = Vec::with_capacity(result.images.len());
+    for mut img in result.images.drain(..) {
+        if !img.base64_data.is_empty() {
+            retained.push(img);
+            continue;
+        }
+        let fetched = img
+            .remote_url
+            .as_deref()
+            .and_then(|u| download_remote_image(u, &source_url));
+        if let Some((mime, b64)) = fetched {
+            img.mime_type = mime.to_string();
+            img.base64_data = b64;
+            retained.push(img);
+        } else {
+            result.markdown =
+                strip_unresolved_image_placeholder(&result.markdown, &img.alt, &img.key);
+        }
+    }
+    result.images = retained;
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_base64_and_detects_image_magic_bytes() {
+        assert_eq!(encode_base64(b"Man"), "TWFu");
+        assert_eq!(encode_base64(b"Ma"), "TWE=");
+        assert_eq!(encode_base64(b"M"), "TQ==");
+
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.resize(80, 0);
+        assert_eq!(detect_image_mime(&jpeg), Some("image/jpeg"));
+
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.resize(80, 0);
+        assert_eq!(detect_image_mime(&png), Some("image/png"));
+
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
+        webp.resize(80, 0);
+        assert_eq!(detect_image_mime(&webp), Some("image/webp"));
+    }
+
+    #[test]
+    fn blocks_local_image_urls_and_strips_unresolved_placeholders() {
+        let public_wx = tauri::Url::parse("https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg").unwrap();
+        assert!(is_allowed_public_image_url(&public_wx));
+
+        let loopback = tauri::Url::parse("http://127.0.0.1:8080/a.jpg").unwrap();
+        assert!(!is_allowed_public_image_url(&loopback));
+
+        let md = "第一段\n\n![配图 1](__MEMOS_IMG_img_1__)\n\n第二段";
+        assert_eq!(
+            strip_unresolved_image_placeholder(md, "配图 1", "img_1"),
+            "第一段\n\n第二段"
+        );
+    }
 }

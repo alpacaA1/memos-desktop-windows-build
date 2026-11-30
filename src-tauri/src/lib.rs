@@ -37,6 +37,8 @@ mod global_shortcuts;
 mod url_import;
 #[cfg(not(target_os = "android"))]
 mod local_update;
+#[cfg(not(target_os = "android"))]
+mod memo_export;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(all(debug_assertions, not(target_os = "android")))]
@@ -1081,6 +1083,19 @@ struct TodoWeekdaysMenuState {
 }
 
 #[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct MemoFontSizeMenuState {
+    #[cfg(target_os = "macos")]
+    items: std::sync::Mutex<Vec<(u8, CheckMenuItem<tauri::Wry>)>>,
+    #[cfg(target_os = "macos")]
+    increase_item: std::sync::Mutex<Option<MenuItem<tauri::Wry>>>,
+    #[cfg(target_os = "macos")]
+    decrease_item: std::sync::Mutex<Option<MenuItem<tauri::Wry>>>,
+    #[cfg(target_os = "macos")]
+    reset_item: std::sync::Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn sync_todo_weekdays_menu(
     state: tauri::State<'_, TodoWeekdaysMenuState>,
@@ -1104,10 +1119,47 @@ fn sync_todo_weekdays_menu(
 }
 
 #[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn sync_memo_font_size_menu(
+    state: tauri::State<'_, MemoFontSizeMenuState>,
+    font_size: u8,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let guard = state
+            .items
+            .lock()
+            .map_err(|_| "menu state poisoned".to_string())?;
+        for (size, item) in guard.iter() {
+            let _ = item.set_checked(*size == font_size);
+        }
+        if let Ok(inc) = state.increase_item.lock() {
+            if let Some(item) = inc.as_ref() {
+                let _ = item.set_enabled(font_size < 18);
+            }
+        }
+        if let Ok(dec) = state.decrease_item.lock() {
+            if let Some(item) = dec.as_ref() {
+                let _ = item.set_enabled(font_size > 13);
+            }
+        }
+        if let Ok(rst) = state.reset_item.lock() {
+            if let Some(item) = rst.as_ref() {
+                let _ = item.set_enabled(font_size != 17);
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, font_size);
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(PanelAnchorState::default())
         .manage(TodoWeekdaysMenuState::default())
+        .manage(MemoFontSizeMenuState::default())
         .manage(sync_queue::SyncQueueState::default())
         .manage(backup_transfer::BackupTransferState::default())
         .manage(periodic_backup::PeriodicBackupState::default())
@@ -1226,11 +1278,120 @@ pub fn run() {
                         &weekday_0,
                     ],
                 )?;
+                let font_size_increase = MenuItem::with_id(
+                    app,
+                    "memo_font_size_increase",
+                    "增大字号",
+                    true,
+                    Some("CmdOrCtrl+="),
+                )?;
+                let font_size_decrease = MenuItem::with_id(
+                    app,
+                    "memo_font_size_decrease",
+                    "减小字号",
+                    true,
+                    Some("CmdOrCtrl+-"),
+                )?;
+                let font_size_reset = MenuItem::with_id(
+                    app,
+                    "memo_font_size_reset",
+                    "默认字号（17px）",
+                    false,
+                    Some("CmdOrCtrl+0"),
+                )?;
+                let font_size_13 = CheckMenuItem::with_id(
+                    app,
+                    "memo_font_size_13",
+                    "13px",
+                    true,
+                    false,
+                    None::<&str>,
+                )?;
+                let font_size_14 = CheckMenuItem::with_id(
+                    app,
+                    "memo_font_size_14",
+                    "14px",
+                    true,
+                    false,
+                    None::<&str>,
+                )?;
+                let font_size_15 = CheckMenuItem::with_id(
+                    app,
+                    "memo_font_size_15",
+                    "15px",
+                    true,
+                    false,
+                    None::<&str>,
+                )?;
+                let font_size_16 = CheckMenuItem::with_id(
+                    app,
+                    "memo_font_size_16",
+                    "16px",
+                    true,
+                    false,
+                    None::<&str>,
+                )?;
+                let font_size_17 = CheckMenuItem::with_id(
+                    app,
+                    "memo_font_size_17",
+                    "17px（默认）",
+                    true,
+                    true,
+                    None::<&str>,
+                )?;
+                let font_size_18 = CheckMenuItem::with_id(
+                    app,
+                    "memo_font_size_18",
+                    "18px",
+                    true,
+                    false,
+                    None::<&str>,
+                )?;
+                {
+                    let font_state = app.state::<MemoFontSizeMenuState>();
+                    if let Ok(mut guard) = font_state.items.lock() {
+                        *guard = vec![
+                            (13, font_size_13.clone()),
+                            (14, font_size_14.clone()),
+                            (15, font_size_15.clone()),
+                            (16, font_size_16.clone()),
+                            (17, font_size_17.clone()),
+                            (18, font_size_18.clone()),
+                        ];
+                    }
+                    if let Ok(mut guard) = font_state.increase_item.lock() {
+                        *guard = Some(font_size_increase.clone());
+                    }
+                    if let Ok(mut guard) = font_state.decrease_item.lock() {
+                        *guard = Some(font_size_decrease.clone());
+                    }
+                    if let Ok(mut guard) = font_state.reset_item.lock() {
+                        *guard = Some(font_size_reset.clone());
+                    };
+                }
+                let font_size_submenu = Submenu::with_items(
+                    app,
+                    "字号",
+                    true,
+                    &[
+                        &font_size_increase,
+                        &font_size_decrease,
+                        &font_size_reset,
+                        &PredefinedMenuItem::separator(app)?,
+                        &font_size_13,
+                        &font_size_14,
+                        &font_size_15,
+                        &font_size_16,
+                        &font_size_17,
+                        &font_size_18,
+                    ],
+                )?;
                 let view_submenu = Submenu::with_items(
                     app,
                     "视图",
                     true,
                     &[
+                        &font_size_submenu,
                         &weekdays_submenu,
                         &PredefinedMenuItem::separator(app)?,
                         &PredefinedMenuItem::fullscreen(app, Some("进入全屏"))?,
@@ -1268,6 +1429,14 @@ pub fn run() {
                         let _ = app.emit("memos_todo_weekdays_action", "all");
                     } else if let Some(day_str) = id.strip_prefix("todo_weekday_") {
                         let _ = app.emit("memos_todo_weekdays_action", format!("toggle:{day_str}"));
+                    } else if id == "memo_font_size_increase" {
+                        let _ = app.emit("memos_font_size_action", "increase");
+                    } else if id == "memo_font_size_decrease" {
+                        let _ = app.emit("memos_font_size_action", "decrease");
+                    } else if id == "memo_font_size_reset" {
+                        let _ = app.emit("memos_font_size_action", "reset");
+                    } else if let Some(size_str) = id.strip_prefix("memo_font_size_") {
+                        let _ = app.emit("memos_font_size_action", format!("set:{size_str}"));
                     }
                 });
             }
@@ -1424,7 +1593,13 @@ pub fn run() {
             url_import::import_url_markdown,
             local_update::check_local_update,
             local_update::install_local_update,
-            sync_todo_weekdays_menu
+            memo_export::get_default_export_dir,
+            memo_export::pick_export_dir,
+            memo_export::export_memo_document,
+            memo_export::reveal_exported_file,
+            memo_export::open_exported_file,
+            sync_todo_weekdays_menu,
+            sync_memo_font_size_menu
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

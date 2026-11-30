@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MarkdownPreview } from './MarkdownPreview'
+import { markdownToRichHtml } from '../shared/markdown-render'
 
 // @ts-expect-error React test environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -90,8 +91,9 @@ describe('MarkdownPreview', () => {
     expect(h2?.id).toMatch(/^heading-1-/)
   })
 
-  it('opens and closes image lightbox on click and escape', async () => {
-    const body = '![架构图](https://example.com/arch.png)'
+  it('opens and closes image lightbox on click and escape, with no-referrer for external images', async () => {
+    const wxImgUrl = 'https://mmbiz.qpic.cn/mmbiz_jpg/demo/640?wx_fmt=jpeg'
+    const body = `![架构图](${wxImgUrl})`
 
     await act(async () => {
       root.render(<MarkdownPreview title="图片文章" body={body} />)
@@ -99,6 +101,10 @@ describe('MarkdownPreview', () => {
 
     const img = container.querySelector<HTMLImageElement>('img.memo-md-image')
     expect(img).toBeTruthy()
+    expect(img?.getAttribute('referrerpolicy')).toBe('no-referrer')
+
+    // Rich HTML export also sets no-referrer
+    expect(markdownToRichHtml(body)).toContain('referrerpolicy="no-referrer"')
 
     // Lightbox not open initially
     expect(container.querySelector('.memo-lightbox-overlay')).toBeNull()
@@ -109,6 +115,8 @@ describe('MarkdownPreview', () => {
     })
     expect(container.querySelector('.memo-lightbox-overlay')).toBeTruthy()
     expect(container.querySelector('.memo-lightbox-alt')?.textContent).toBe('架构图')
+    const lightboxImg = container.querySelector<HTMLImageElement>('img.memo-lightbox-img')
+    expect(lightboxImg?.getAttribute('referrerpolicy')).toBe('no-referrer')
 
     // Escape closes lightbox
     await act(async () => {
@@ -140,5 +148,56 @@ describe('MarkdownPreview', () => {
       toggleBtn?.click()
     })
     expect(block?.querySelector('pre code')?.textContent).toContain('graph TD')
+  })
+
+  it('renders memo:// references as interactive chips and flags deleted targets', async () => {
+    const onOpenMemoLink = vi.fn()
+    const body = '推荐阅读 [后 AI 时代](memo://memo-1) 和 [旧文](memo://deleted-1)'
+
+    await act(async () => {
+      root.render(
+        <MarkdownPreview
+          title="笔记"
+          body={body}
+          resolveMemoLink={(href) =>
+            href === 'memo://memo-1'
+              ? { title: '后 AI 时代最重要的问题', exists: true }
+              : { title: '', exists: false }
+          }
+          onOpenMemoLink={onOpenMemoLink}
+        />,
+      )
+    })
+
+    const refButtons = container.querySelectorAll<HTMLButtonElement>('button.memo-md-ref-link')
+    expect(refButtons).toHaveLength(2)
+    expect(refButtons[0].textContent).toBe('后 AI 时代')
+    expect(refButtons[0].classList.contains('is-missing')).toBe(false)
+    expect(refButtons[0].title).toContain('后 AI 时代最重要的问题')
+
+    expect(refButtons[1].textContent).toBe('旧文')
+    expect(refButtons[1].classList.contains('is-missing')).toBe(true)
+
+    await act(async () => {
+      refButtons[0].click()
+    })
+    expect(onOpenMemoLink).toHaveBeenCalledWith('memo://memo-1', '后 AI 时代')
+  })
+
+  it('renders ==highlight== as <mark> in preview and rich HTML without matching single equals', async () => {
+    const body = '这是 ==重点高亮== 与 ==a = b==，而 x = y = z 不高亮'
+    await act(async () => {
+      root.render(<MarkdownPreview title="高亮测试" body={body} />)
+    })
+
+    const marks = container.querySelectorAll('mark.memo-md-mark')
+    expect(marks).toHaveLength(2)
+    expect(marks[0].textContent).toBe('重点高亮')
+    expect(marks[1].textContent).toBe('a = b')
+
+    const richHtml = markdownToRichHtml(body)
+    expect(richHtml).toContain('<mark style="')
+    expect(richHtml).toContain('>重点高亮</mark>')
+    expect(richHtml).toContain('x = y = z')
   })
 })

@@ -1201,7 +1201,14 @@ describe('MainInterface', () => {
     await act(async () => {
       rows[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
     })
-    const moveBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('移至「读书笔记」'))!
+    const moveTrigger = container.querySelector<HTMLButtonElement>('.main-memo-context-menu .context-menu-submenu-trigger')!
+    expect(moveTrigger).toBeTruthy()
+    expect(moveTrigger.textContent).toBe('移至')
+    expect(moveTrigger.querySelector('.chevron-icon')).toBeTruthy()
+    await act(async () => moveTrigger.click())
+    const moveSubmenu = container.querySelector('.main-memo-context-submenu')!
+    expect(moveSubmenu).toBeTruthy()
+    const moveBtn = [...moveSubmenu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')].find((b) => b.textContent === '读书笔记')!
     expect(moveBtn).toBeTruthy()
     await act(async () => moveBtn.click())
 
@@ -1348,7 +1355,7 @@ describe('MainInterface', () => {
     expect(menuText).toContain('拷贝链接')
     expect(menuText).toContain('拷贝路径')
     expect(menuText).toContain('制作副本')
-    expect(menuText).toContain('导出 Markdown')
+    expect(menuText).toContain('导出…')
 
     const infoBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('显示简介'))!
     await act(async () => infoBtn.click())
@@ -1821,5 +1828,326 @@ describe('MainInterface', () => {
     } finally {
       rafSpy.mockRestore()
     }
+  })
+
+  it('inserts memo references via [[, @, and toolbar button, previews in right drawer, and shows backlinks', async () => {
+    await act(async () => root.render(<MainInterface />))
+
+    // 1) Inline [[ trigger in edit mode
+    const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    expect(textarea).toBeTruthy()
+    await act(async () => {
+      const next = '讨论三码校验，参考 [[个人'
+      typeInto(textarea, next)
+      textarea.setSelectionRange(next.length, next.length)
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: '人', bubbles: true }))
+    })
+
+    const inlinePopover = container.querySelector('.memo-mention-popover.is-inline')
+    expect(inlinePopover).toBeTruthy()
+    expect(inlinePopover?.textContent).toContain('个人想法')
+
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(textarea.value).toBe('讨论三码校验，参考 [个人想法](memo://two)')
+    expect(container.querySelector('.memo-mention-popover.is-inline')).toBeNull()
+
+    // 2) Inline @ trigger
+    await act(async () => {
+      const next = `${textarea.value} 以及 @想法`
+      typeInto(textarea, next)
+      textarea.setSelectionRange(next.length, next.length)
+      textarea.dispatchEvent(new KeyboardEvent('keyup', { key: '法', bubbles: true }))
+    })
+    expect(container.querySelector('.memo-mention-popover.is-inline')?.textContent).toContain('个人想法')
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(container.querySelector('.memo-mention-popover.is-inline')).toBeNull()
+
+    // 3) Toolbar「引用文章」button
+    const toolbarBtn = container.querySelector<HTMLButtonElement>('[aria-label="引用文章"]')!
+    expect(toolbarBtn).toBeTruthy()
+    await act(async () => toolbarBtn.click())
+    const toolbarPopover = container.querySelector('.memo-mention-popover.is-toolbar')
+    expect(toolbarPopover).toBeTruthy()
+    const searchInput = toolbarPopover!.querySelector<HTMLInputElement>('[aria-label="搜索要引用的 Memo"]')!
+    await act(async () => typeInto(searchInput, '阅读'))
+    const option = toolbarPopover!.querySelector<HTMLButtonElement>('[role="option"]')!
+    expect(option.textContent).toContain('个人想法')
+    await act(async () => option.click())
+    expect(textarea.value).toContain('[个人想法](memo://two)')
+
+    // 4) Switch to preview mode and click memo reference chip -> opens right-side quick preview drawer
+    const modeBtn = container.querySelector<HTMLButtonElement>('.main-reading-mode-switch button')!
+    await act(async () => modeBtn.click())
+    const refChip = container.querySelector<HTMLButtonElement>('button.memo-md-ref-link')!
+    expect(refChip).toBeTruthy()
+    expect(refChip.textContent).toContain('个人想法')
+
+    await act(async () => refChip.click())
+    const drawer = container.querySelector('.memo-ref-preview-drawer')
+    expect(drawer).toBeTruthy()
+    expect(drawer?.textContent).toContain('个人想法')
+    expect(drawer?.textContent).toContain('周末阅读')
+
+    // 5) Click「打开编辑」in drawer -> navigates to target memo and displays backlinks
+    const openBtn = drawer!.querySelector<HTMLButtonElement>('.memo-ref-preview-open-btn')!
+    await act(async () => openBtn.click())
+    expect(container.querySelector('.memo-ref-preview-drawer')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('.main-edit-title')?.value).toBe('个人想法')
+
+    // Backlinks section should list「会议记录」
+    const backlinks = container.querySelector('.memo-backlinks')
+    expect(backlinks).toBeTruthy()
+    expect(backlinks?.textContent).toContain('提及本文的 Memo')
+    expect(backlinks?.textContent).toContain('会议记录')
+
+    // Clicking backlink opens quick preview drawer for「会议记录」
+    const backlinkCard = backlinks!.querySelector<HTMLButtonElement>('.memo-backlinks-card')!
+    await act(async () => backlinkCard.click())
+    expect(container.querySelector('.memo-ref-preview-drawer')?.textContent).toContain('会议记录')
+
+    // Pressing Escape closes the quick preview drawer
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(container.querySelector('.memo-ref-preview-drawer')).toBeNull()
+  })
+
+  it('syncs and handles macOS menu bar font size actions', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+    const entries = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    vi.spyOn(settings, 'getSavedMemos').mockResolvedValue(entries)
+    vi.spyOn(recordStore, 'getMemoConflicts').mockResolvedValue([])
+    vi.spyOn(recordStore, 'getRecordConflicts').mockResolvedValue([])
+    const listeners = new Map<string, (event: { payload: string }) => Promise<void> | void>()
+    listenMock.mockImplementation(async (eventName: string, cb: (event: { payload: string }) => Promise<void> | void) => {
+      listeners.set(eventName, cb)
+      return vi.fn()
+    })
+
+    await act(async () => root.render(<MainInterface />))
+    expect(invokeMock).toHaveBeenCalledWith('sync_memo_font_size_menu', { fontSize: 17 })
+    const handler = listeners.get('memos_font_size_action')
+    expect(handler).toBeTypeOf('function')
+
+    await act(async () => { await handler!({ payload: 'increase' }) })
+    expect(await settings.getMemoTypographyPreferences()).toEqual({ fontFamily: 'system', fontSize: 18 })
+    expect(invokeMock).toHaveBeenLastCalledWith('sync_memo_font_size_menu', { fontSize: 18 })
+
+    await act(async () => { await handler!({ payload: 'set:14' }) })
+    expect(await settings.getMemoTypographyPreferences()).toEqual({ fontFamily: 'system', fontSize: 14 })
+    expect(invokeMock).toHaveBeenLastCalledWith('sync_memo_font_size_menu', { fontSize: 14 })
+
+    await act(async () => { await handler!({ payload: 'decrease' }) })
+    expect(await settings.getMemoTypographyPreferences()).toEqual({ fontFamily: 'system', fontSize: 13 })
+
+    await act(async () => { await handler!({ payload: 'reset' }) })
+    expect(await settings.getMemoTypographyPreferences()).toEqual({ fontFamily: 'system', fontSize: 17 })
+    expect(invokeMock).toHaveBeenLastCalledWith('sync_memo_font_size_menu', { fontSize: 17 })
+  })
+
+  it('wraps selected memo text in ==highlight== on Cmd+Shift+H', async () => {
+    await act(async () => root.render(<MainInterface />))
+    const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    textarea.focus()
+    textarea.setSelectionRange(2, 6) // "三码校验" inside "讨论三码校验"
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    expect(textarea.value).toBe('讨论==三码校验==')
+  })
+
+  it('shows indented folder tree in cascading Move submenu and supports unfiling', async () => {
+    await settings.saveMemoFolders(['Daily', 'Daily/11月', 'Daily/11月/11月 W3', 'Notes'])
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      {
+        id: 'memo-a',
+        path: '2026-11-30-a.md',
+        body: '# 今日复盘\n正文内容',
+        folder: 'Daily/11月',
+        savedAt: '2026-11-30T10:00:00.000Z',
+      },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+    const allBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
+    await act(async () => allBtn.click())
+    const row = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const mainMenu = container.querySelector('.main-memo-context-menu')!
+    expect(mainMenu.textContent).not.toContain('移至「')
+    const moveTrigger = mainMenu.querySelector<HTMLButtonElement>('.context-menu-submenu-trigger')!
+    expect(moveTrigger.textContent).toBe('移至')
+    expect(moveTrigger.getAttribute('aria-expanded')).toBe('false')
+
+    await act(async () => moveTrigger.click())
+    expect(moveTrigger.getAttribute('aria-expanded')).toBe('true')
+    const submenu = container.querySelector<HTMLDivElement>('.main-memo-context-submenu')!
+    expect(submenu).toBeTruthy()
+    const folderButtons = [...submenu.querySelectorAll<HTMLButtonElement>('.context-submenu-folder-item')]
+    expect(folderButtons.map((b) => b.textContent)).toEqual(['Daily', '11月', '11月 W3', 'Notes'])
+    expect(folderButtons.map((b) => b.style.getPropertyValue('--folder-depth'))).toEqual(['0', '1', '2', '0'])
+    // Current folder「Daily/11月」is disabled with checkmark
+    expect(folderButtons[1].disabled).toBe(true)
+    expect(folderButtons[1].querySelector('.context-submenu-check')).toBeTruthy()
+
+    // Move to nested child folder「11月 W3」
+    await act(async () => folderButtons[2].click())
+    expect(container.querySelector('.main-memo-context-submenu')).toBeNull()
+    const afterMove = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(afterMove[0].folder).toBe('Daily/11月/11月 W3')
+
+    // Re-open submenu and click「移出文件夹」
+    const updatedRow = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      updatedRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.context-menu-submenu-trigger')!.click()
+    })
+    const unfileBtn = container.querySelector<HTMLButtonElement>('.context-submenu-unfile-item')!
+    expect(unfileBtn.textContent).toBe('移出文件夹')
+    await act(async () => unfileBtn.click())
+    const afterUnfile = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+    expect(afterUnfile[0].folder).toBeUndefined()
+  })
+
+  it('opens live-preview Export modal with template switching and all 4 export formats', async () => {
+    localStorage.setItem(
+      'memos_saved_list',
+      JSON.stringify([
+        {
+          id: 'memo-exp-1',
+          path: '2026-11-30-100000-exp.md',
+          body: '积极浪漫化我们的生活\n\n## 第一节\n这是一段==高亮内容==。\n\n## 第二节\n继续记录。',
+          tags: ['生活'],
+          folder: 'Daily',
+          savedAt: '2026-11-30T10:00:00.000Z',
+        },
+      ]),
+    )
+    localStorage.removeItem('memos_export_prefs_v1')
+
+    await act(async () => {
+      root.render(<MainInterface />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const row = container.querySelector<HTMLButtonElement>('.main-memo-row')!
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    })
+    const exportMenuBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find(
+      (b) => b.textContent?.includes('导出…'),
+    )!
+    expect(exportMenuBtn).toBeTruthy()
+
+    await act(async () => exportMenuBtn.click())
+    const dialog = container.querySelector<HTMLDivElement>('[aria-label="导出 Memo"]')!
+    expect(dialog).toBeTruthy()
+
+    // Default template is 纸感书卷 (#f5f4ed) with live iframe preview
+    const getPreviewSrcDoc = () =>
+      dialog.querySelector<HTMLIFrameElement>('.memo-export-preview-frame')?.getAttribute('srcdoc') || ''
+    expect(getPreviewSrcDoc()).toContain('--page-bg: #f5f4ed;')
+    expect(getPreviewSrcDoc()).toContain('<mark>高亮内容</mark>')
+    expect(getPreviewSrcDoc()).toContain('目录速览')
+
+    // Switch template to 极简白纸 and verify live preview updates immediately
+    const minimalTplBtn = [...dialog.querySelectorAll<HTMLButtonElement>('.memo-export-template-card')].find((b) =>
+      b.textContent?.includes('极简白纸'),
+    )!
+    await act(async () => minimalTplBtn.click())
+    expect(getPreviewSrcDoc()).toContain('--page-bg: #ffffff;')
+
+    // Switch template to 暖灰卡片 and format to 分享长图
+    const cardTplBtn = [...dialog.querySelectorAll<HTMLButtonElement>('.memo-export-template-card')].find((b) =>
+      b.textContent?.includes('暖灰卡片'),
+    )!
+    const pngFormatBtn = [...dialog.querySelectorAll<HTMLButtonElement>('.memo-export-format-btn')].find((b) =>
+      b.textContent?.includes('分享长图'),
+    )!
+    await act(async () => {
+      cardTplBtn.click()
+      pngFormatBtn.click()
+    })
+    expect(getPreviewSrcDoc()).toContain('--page-bg: #eceae2;')
+    expect(dialog.querySelector('.memo-export-preview-file')?.textContent).toBe('积极浪漫化我们的生活.png')
+
+    // Switch format to Markdown and verify raw markdown preview replaces iframe
+    const mdFormatBtn = [...dialog.querySelectorAll<HTMLButtonElement>('.memo-export-format-btn')].find((b) =>
+      b.textContent?.includes('Markdown'),
+    )!
+    await act(async () => mdFormatBtn.click())
+    expect(dialog.querySelector('.memo-export-preview-frame')).toBeNull()
+    expect(dialog.querySelector('.memo-export-md-preview')?.textContent).toContain('积极浪漫化我们的生活')
+
+    // Close modal via Escape
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    expect(container.querySelector('[aria-label="导出 Memo"]')).toBeNull()
+  })
+
+  it('supports Ctrl+= / Ctrl+- / Ctrl+0 font size shortcuts for Windows compatibility', async () => {
+    localStorage.setItem(
+      'memos_saved_list',
+      JSON.stringify([
+        {
+          id: 'memo-win-font',
+          path: '2026-11-30-100500-win.md',
+          body: 'Windows 快捷键测试\n正文',
+          tags: [],
+          savedAt: '2026-11-30T10:05:00.000Z',
+        },
+      ]),
+    )
+    localStorage.removeItem('memos_typography_prefs')
+
+    await act(async () => {
+      root.render(<MainInterface />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // Default 17px -> Ctrl+= -> 18px
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.main-toast')?.textContent).toContain('18px')
+
+    // Ctrl+- -> 17px -> Ctrl+- -> 16px
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', ctrlKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', ctrlKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.main-toast')?.textContent).toContain('16px')
+
+    // Ctrl+0 -> reset to default 17px
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.main-toast')?.textContent).toContain('17px')
   })
 })

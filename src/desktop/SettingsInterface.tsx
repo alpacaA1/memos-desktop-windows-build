@@ -253,7 +253,16 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
     void getMemoTypographyPreferences().then((value) => {
       if (active) setTypography(value)
     }).catch(() => { if (active) onMessage('字体设置读取失败') })
-    return () => { active = false }
+    const onTypographyChanged = () => {
+      void getMemoTypographyPreferences().then((value) => {
+        if (active) setTypography(value)
+      }).catch(() => {})
+    }
+    window.addEventListener('memos_typography_changed', onTypographyChanged)
+    return () => {
+      active = false
+      window.removeEventListener('memos_typography_changed', onTypographyChanged)
+    }
   }, [])
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
   useEffect(() => { onBusyChange?.(saving || shortcutsBusy || storageBusy || syncActionsBusy) }, [saving, shortcutsBusy, storageBusy, syncActionsBusy, onBusyChange])

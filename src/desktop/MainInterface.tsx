@@ -1,9 +1,9 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { usesNativeRecordStore } from '../shared/storage-adapter'
 import { fileManagerName, formatShortcut, isWindowsDesktop, revealInFileManagerLabel } from '../shared/platform'
-import { buildMemoExportFiles, formatMemo, generateMemoFilename, mergeMemoPhotoIds, sanitizeExportSegment } from '../shared/memo-format'
+import { buildMemoExportFiles, formatMemo, generateMemoFilename, mergeMemoPhotoIds } from '../shared/memo-format'
 import { saveMemoImage } from '../shared/plan-photos'
 import { renderMarkdownHighlight } from '../editor/markdown-highlight'
 import { buildDocMatchEntries, extractSearchSnippet, renderSearchHighlight } from './search-highlight'
@@ -25,6 +25,7 @@ import {
   getTodoVisibleWeekdays,
   isMemoFolderSameOrDescendant,
   isReservedMemoFolderName,
+  MEMO_FONT_SIZES,
   moveMemosToFolder,
   normalizeMemoFolderName,
   normalizeMemoFolderSegment,
@@ -32,12 +33,14 @@ import {
   replaceMemoFolderPrefix,
   saveMemoFolders,
   saveMemoSortPreference,
+  saveMemoTypographyPreferences,
   saveTodoVisibleWeekdays,
   TODO_WEEKDAYS,
   updateSavedMemo,
 } from '../shared/settings'
 import type {
   MemoFontFamily,
+  MemoFontSize,
   MemoReadingMode,
   MemoSortDirection,
   MemoSortField,
@@ -67,7 +70,23 @@ import {
 } from '../editor/editor-shortcuts'
 import { ChevronIcon } from './ChevronIcon'
 import { ChoicePicker } from './ChoicePicker'
-import { MarkdownPreview } from './MarkdownPreview'
+import { MarkdownPreview, type MemoLinkResolution } from './MarkdownPreview'
+import { MemoBacklinksSection } from './MemoBacklinksSection'
+import { MemoExportModal } from './MemoExportModal'
+import { computeTextareaPopoverCoords, MemoMentionPopover, type CaretPopoverCoords } from './MemoMentionPopover'
+import { MemoQuickPreviewDrawer } from './MemoQuickPreviewDrawer'
+import {
+  applyMemoMentionReplacement,
+  buildMemoReferenceUri,
+  detectMemoMentionTrigger,
+  extractMemoTitle,
+  filterMentionCandidates,
+  findMemoBacklinks,
+  findMemoReferenceAtOffset,
+  formatMemoReferenceMarkdown,
+  resolveMemoReference,
+  type MemoMentionTrigger,
+} from '../shared/memo-references'
 import { TodoInterface } from './TodoInterface'
 import { PlanInterface } from './PlanInterface'
 import { SettingsInterface } from './SettingsInterface'
@@ -281,6 +300,70 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       unlisten?.()
     }
   }, [])
+  const applyMemoFontSizeAction = async (action: string) => {
+    const current = await getMemoTypographyPreferences().catch(() => getDefaultMemoTypographyPreferences())
+    const currentIdx = MEMO_FONT_SIZES.indexOf(current.fontSize)
+    let nextSize: MemoFontSize = current.fontSize
+    if (action === 'increase') {
+      const nextIdx = currentIdx >= 0 ? Math.min(MEMO_FONT_SIZES.length - 1, currentIdx + 1) : MEMO_FONT_SIZES.length - 1
+      nextSize = MEMO_FONT_SIZES[nextIdx]
+    } else if (action === 'decrease') {
+      const nextIdx = currentIdx >= 0 ? Math.max(0, currentIdx - 1) : 0
+      nextSize = MEMO_FONT_SIZES[nextIdx]
+    } else if (action === 'reset') {
+      nextSize = getDefaultMemoTypographyPreferences().fontSize
+    } else if (action.startsWith('set:')) {
+      const parsed = Number(action.slice(4))
+      if (MEMO_FONT_SIZES.includes(parsed as MemoFontSize)) {
+        nextSize = parsed as MemoFontSize
+      }
+    }
+    if (nextSize !== current.fontSize) {
+      try {
+        const updated = { ...current, fontSize: nextSize }
+        await saveMemoTypographyPreferences(updated)
+        if (usesNativeRecordStore()) {
+          await invoke('sync_memo_font_size_menu', { fontSize: nextSize }).catch(() => {})
+        }
+        flash(`字号已调整为 ${nextSize}px`)
+      } catch {
+        flash('字号保存失败，原设置已保留，请重试')
+        if (usesNativeRecordStore()) {
+          await invoke('sync_memo_font_size_menu', { fontSize: current.fontSize }).catch(() => {})
+        }
+      }
+    } else if (usesNativeRecordStore()) {
+      await invoke('sync_memo_font_size_menu', { fontSize: current.fontSize }).catch(() => {})
+    }
+  }
+
+  useEffect(() => {
+    if (!usesNativeRecordStore()) return
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    const syncFontSizeMenu = async () => {
+      try {
+        const prefs = await getMemoTypographyPreferences()
+        if (!disposed) await invoke('sync_memo_font_size_menu', { fontSize: prefs.fontSize })
+      } catch {
+        // Ignore menu sync failures outside desktop menu lifecycle
+      }
+    }
+    void syncFontSizeMenu()
+    const onTypographyChanged = () => { void syncFontSizeMenu() }
+    window.addEventListener('memos_typography_changed', onTypographyChanged)
+    void listen<string>('memos_font_size_action', async (event) => {
+      await applyMemoFontSizeAction(event.payload)
+    }).then((stop) => {
+      if (disposed) stop()
+      else unlisten = stop
+    }).catch(() => {})
+    return () => {
+      disposed = true
+      window.removeEventListener('memos_typography_changed', onTypographyChanged)
+      unlisten?.()
+    }
+  }, [])
   const [memos, setMemos] = useState<SavedMemoEntry[]>([])
   const [conflicts, setConflicts] = useState<MemoConflict[]>([])
   const [reviewingConflict, setReviewingConflict] = useState<MemoConflict | null>(null)
@@ -320,7 +403,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const [confirmingDeletePath, setConfirmingDeletePath] = useState<string | null>(null)
   const [deletingMemoPath, setDeletingMemoPath] = useState<string | null>(null)
   const [memoContextMenu, setMemoContextMenu] = useState<MemoContextMenu | null>(null)
+  const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false)
   const [infoMemoPath, setInfoMemoPath] = useState<string | null>(null)
+  const [exportMemoPath, setExportMemoPath] = useState<string | null>(null)
+  const [exportLocalMemosDir, setExportLocalMemosDir] = useState<string | undefined>(undefined)
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem('memos_main_sidebar_width'))
@@ -350,6 +436,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const syncingScrollSourceRef = useRef<'editor' | 'preview' | null>(null)
   const sidebarRef = useRef<HTMLElement>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
+  const moveTriggerRef = useRef<HTMLButtonElement>(null)
+  const moveSubmenuRef = useRef<HTMLDivElement>(null)
+  const moveSubmenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusMoveSubmenuOnOpenRef = useRef(false)
   const contextMenuOriginRef = useRef<HTMLButtonElement | null>(null)
   const stopSidebarResize = useRef<(() => void) | null>(null)
   const focusNewMemo = useRef(false)
@@ -397,6 +487,18 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const draggedFolderRef = useRef<string | null>(null)
   const [dragOverFolder, setDragOverFolder] = useState<{ folder: string; mode: FolderDropMode } | null>(null)
   const [dragOverRoot, setDragOverRoot] = useState(false)
+  const readingMainRef = useRef<HTMLDivElement>(null)
+  const mentionToolbarBtnRef = useRef<HTMLButtonElement>(null)
+  const dismissedMentionRef = useRef<{ path: string; triggerStart: number } | null>(null)
+  const [inlineMention, setInlineMention] = useState<MemoMentionTrigger | null>(null)
+  const [inlineMentionCoords, setInlineMentionCoords] = useState<CaretPopoverCoords | null>(null)
+  const [inlineMentionActiveIndex, setInlineMentionActiveIndex] = useState(0)
+  const [toolbarMentionOpen, setToolbarMentionOpen] = useState(false)
+  const [toolbarMentionQuery, setToolbarMentionQuery] = useState('')
+  const [toolbarMentionActiveIndex, setToolbarMentionActiveIndex] = useState(0)
+  const [previewRefStack, setPreviewRefStack] = useState<Array<{ href: string; label: string }>>([])
+  const [previewBacklinksExpanded, setPreviewBacklinksExpanded] = useState(true)
+  const [editBacklinksExpanded, setEditBacklinksExpanded] = useState(false)
 
   const updateCollapsedFolders = (updater: (prev: string[]) => string[]) => {
     setCollapsedFolders((prev) => {
@@ -511,17 +613,15 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
   }
 
-  const exportSingleMemo = (memo: SavedMemoEntry) => {
+  const openExportModal = async (memo: SavedMemoEntry) => {
     flushMarkdown()
-    const content = formatMemo(memo, new Date(memo.savedAt))
-    const safeTitle = sanitizeExportSegment(memoTitle(memo.body), '无标题')
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${safeTitle}.md`
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    flash('已导出 Markdown')
+    setExportMemoPath(memo.path)
+    try {
+      const settings = await getSettings()
+      setExportLocalMemosDir(settings.localMemosDir || undefined)
+    } catch {
+      setExportLocalMemosDir(undefined)
+    }
   }
 
   const duplicateMemo = (sourceMemo: SavedMemoEntry) => {
@@ -743,7 +843,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
 
   const collapsedFolderSet = useMemo(() => new Set(collapsedFolders), [collapsedFolders])
 
-  const { folderChildrenMap, allFoldersInTreeOrder, visibleFolderNodes } = useMemo(() => {
+  const { folderChildrenMap, allFoldersInTreeOrder, allFolderTreeNodes, visibleFolderNodes } = useMemo(() => {
     const childrenMap = new Map<string | null, string[]>()
     for (const folder of allFolders) {
       const parent = getMemoFolderParent(folder)
@@ -752,18 +852,21 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       childrenMap.set(parent, siblings)
     }
     const fullOrder: string[] = []
+    const fullNodes: Array<{ path: string; baseName: string; depth: number }> = []
     const visible: FolderTreeNode[] = []
     const visit = (parent: string | null, depth: number, ancestorCollapsed: boolean) => {
       const children = childrenMap.get(parent) || []
       for (const path of children) {
+        const baseName = getMemoFolderBaseName(path)
         fullOrder.push(path)
+        fullNodes.push({ path, baseName, depth })
         const childList = childrenMap.get(path) || []
         const hasChildren = childList.length > 0
         const isExpanded = !collapsedFolderSet.has(path)
         if (!ancestorCollapsed) {
           visible.push({
             path,
-            baseName: getMemoFolderBaseName(path),
+            baseName,
             parent,
             depth,
             hasChildren,
@@ -779,6 +882,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     return {
       folderChildrenMap: childrenMap,
       allFoldersInTreeOrder: fullOrder,
+      allFolderTreeNodes: fullNodes,
       visibleFolderNodes: visible,
     }
   }, [allFolders, collapsedFolderSet])
@@ -880,6 +984,207 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       || conflict.versions.some((version) => memo.id === `conflict-${version.changeId}`))),
     [filtered, conflicts],
   )
+  const conflictedMemoPaths = useMemo(
+    () => new Set(
+      memos
+        .filter((memo) => conflicts.some((conflict) => conflict.recordId === memo.id
+          || conflict.versions.some((version) => memo.id === `conflict-${version.changeId}`)))
+        .map((memo) => memo.path),
+    ),
+    [memos, conflicts],
+  )
+  const currentBacklinks = useMemo(
+    () => (selected ? findMemoBacklinks(selected, memos, { excludePaths: conflictedMemoPaths }) : []),
+    [selected, memos, conflictedMemoPaths],
+  )
+  const inlineMentionCandidates = useMemo(
+    () => (inlineMention && selected
+      ? filterMentionCandidates(memos, inlineMention.query, {
+          excludeMemo: selected,
+          excludePaths: conflictedMemoPaths,
+          limit: 20,
+        })
+      : []),
+    [inlineMention, selected, memos, conflictedMemoPaths],
+  )
+  const toolbarMentionCandidates = useMemo(
+    () => (toolbarMentionOpen && selected
+      ? filterMentionCandidates(memos, toolbarMentionQuery, {
+          excludeMemo: selected,
+          excludePaths: conflictedMemoPaths,
+          limit: 24,
+        })
+      : []),
+    [toolbarMentionOpen, toolbarMentionQuery, selected, memos, conflictedMemoPaths],
+  )
+  const activePreviewRef = previewRefStack.length > 0 ? previewRefStack[previewRefStack.length - 1] : null
+  const activePreviewMemo = useMemo(
+    () => (activePreviewRef ? resolveMemoReference(activePreviewRef.href, memos) ?? null : null),
+    [activePreviewRef, memos],
+  )
+
+  useEffect(() => {
+    setInlineMentionActiveIndex(0)
+  }, [inlineMention?.query, inlineMention?.triggerStart])
+
+  useEffect(() => {
+    setToolbarMentionActiveIndex(0)
+  }, [toolbarMentionQuery, toolbarMentionOpen])
+
+  useEffect(() => {
+    setInlineMention(null)
+    setInlineMentionCoords(null)
+    setToolbarMentionOpen(false)
+    setToolbarMentionQuery('')
+    dismissedMentionRef.current = null
+    setEditBacklinksExpanded(false)
+  }, [selected?.path])
+
+  useEffect(() => {
+    if (readingMode === 'preview') {
+      setInlineMention(null)
+      setInlineMentionCoords(null)
+    }
+  }, [readingMode])
+
+  useEffect(() => {
+    if (section !== 'Memo' || showSettings || showReturn || recordTool) {
+      setInlineMention(null)
+      setInlineMentionCoords(null)
+      setToolbarMentionOpen(false)
+      setPreviewRefStack([])
+    }
+  }, [section, showSettings, showReturn, recordTool])
+
+  const resolveMemoLinkForPreview = (href: string): MemoLinkResolution | null => {
+    const found = resolveMemoReference(href, memos)
+    if (!found) return { title: '', exists: false }
+    return { title: extractMemoTitle(found.body), exists: true }
+  }
+
+  const openMemoQuickPreviewFromMain = (href: string, label: string) => {
+    setPreviewRefStack([{ href, label }])
+  }
+
+  const openMemoQuickPreviewNested = (href: string, label: string) => {
+    setPreviewRefStack((prev) => {
+      const top = prev[prev.length - 1]
+      if (top && top.href === href) return prev
+      return [...prev, { href, label }]
+    })
+  }
+
+  const openMemoQuickPreviewEntry = (memo: SavedMemoEntry) => {
+    openMemoQuickPreviewFromMain(buildMemoReferenceUri(memo), extractMemoTitle(memo.body))
+  }
+
+  const openMemoFromReference = (memo: SavedMemoEntry) => {
+    if (memoBatchBusyRef.current) return
+    setPreviewRefStack([])
+    if (activeFolder !== '__all__') {
+      const folder = memo.folder || ''
+      const inCurrentFolder = activeFolder === '__unfiled__'
+        ? !folder
+        : folder === activeFolder || folder.startsWith(`${activeFolder}/`)
+      if (!inCurrentFolder) setActiveFolder('__all__')
+    }
+    setSelectedPath(memo.path)
+  }
+
+  const syncInlineMention = (el: HTMLTextAreaElement, forceClose = false) => {
+    if (forceClose || !selected || conflictFor(selected) || memoBatchBusy || readingMode === 'preview') {
+      setInlineMention(null)
+      setInlineMentionCoords(null)
+      return
+    }
+    const start = el.selectionStart ?? 0
+    const end = el.selectionEnd ?? 0
+    if (start !== end) {
+      setInlineMention(null)
+      setInlineMentionCoords(null)
+      return
+    }
+    const detected = detectMemoMentionTrigger(el.value, start)
+    if (!detected) {
+      setInlineMention(null)
+      setInlineMentionCoords(null)
+      if (dismissedMentionRef.current && dismissedMentionRef.current.path === selected.path) {
+        dismissedMentionRef.current = null
+      }
+      return
+    }
+    if (
+      dismissedMentionRef.current &&
+      dismissedMentionRef.current.path === selected.path &&
+      dismissedMentionRef.current.triggerStart === detected.triggerStart
+    ) {
+      setInlineMention(null)
+      setInlineMentionCoords(null)
+      return
+    }
+    dismissedMentionRef.current = null
+    setInlineMention(detected)
+    setInlineMentionCoords(computeTextareaPopoverCoords(el, detected.triggerStart, readingMainRef.current))
+  }
+
+  const handleSelectInlineMention = (targetMemo: SavedMemoEntry) => {
+    if (!selected || !inlineMention || conflictFor(selected) || memoBatchBusy) return
+    const detail = memoDetail(selected.body)
+    const { nextText, nextCursor } = applyMemoMentionReplacement(
+      detail,
+      inlineMention.triggerStart,
+      inlineMention.cursor,
+      targetMemo,
+    )
+    const nextBody = editMemoDetail(selected.body, nextText)
+    setInlineMention(null)
+    setInlineMentionCoords(null)
+    dismissedMentionRef.current = null
+    editMemo(selected, nextBody, false)
+    lastBodySelectionRef.current = { path: selected.path, start: nextCursor, end: nextCursor }
+    window.requestAnimationFrame(() => {
+      const el = bodyTextareaRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(nextCursor, nextCursor)
+      scrollTextareaCaretIntoView(el, {
+        baseBottomPadding: 24,
+        syncElements: [editorHighlightRef.current],
+      })
+      handleBodySelection(el)
+    })
+  }
+
+  const handleSelectToolbarMention = (targetMemo: SavedMemoEntry) => {
+    if (!selected || conflictFor(selected) || memoBatchBusy) return
+    const detail = memoDetail(selected.body)
+    const insertion = formatMemoReferenceMarkdown(targetMemo)
+    const savedSel = lastBodySelectionRef.current?.path === selected.path ? lastBodySelectionRef.current : null
+    const start = savedSel ? Math.min(savedSel.start, detail.length) : detail.length
+    const end = savedSel ? Math.min(Math.max(start, savedSel.end), detail.length) : detail.length
+    const nextDetail = `${detail.slice(0, start)}${insertion}${detail.slice(end)}`
+    const nextCursor = start + insertion.length
+    const nextBody = editMemoDetail(selected.body, nextDetail)
+    setToolbarMentionOpen(false)
+    setToolbarMentionQuery('')
+    lastBodySelectionRef.current = { path: selected.path, start: nextCursor, end: nextCursor }
+    editMemo(selected, nextBody, false)
+    if (readingMode === 'preview') {
+      flash(`已引用「${extractMemoTitle(targetMemo.body)}」`)
+    } else {
+      window.requestAnimationFrame(() => {
+        const el = bodyTextareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+        scrollTextareaCaretIntoView(el, {
+          baseBottomPadding: 24,
+          syncElements: [editorHighlightRef.current],
+        })
+        handleBodySelection(el)
+      })
+    }
+  }
   const allFilteredSelected = selectableFiltered.length > 0
     && selectableFiltered.every((memo) => selectedMemoPaths.has(memoSelectKey(memo)))
   const batchFolderOptions = useMemo(() => {
@@ -1281,14 +1586,14 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   useEffect(() => {
     if (!zenMode) return
     const onZenKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && !inlineMention && !toolbarMentionOpen && previewRefStack.length === 0) {
         e.preventDefault()
         setZenMode(false)
       }
     }
     window.addEventListener('keydown', onZenKey)
     return () => window.removeEventListener('keydown', onZenKey)
-  }, [zenMode])
+  }, [zenMode, inlineMention, toolbarMentionOpen, previewRefStack.length])
 
   useEffect(() => {
     if (!showToolsMenu) return
@@ -1308,22 +1613,52 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
   }, [showToolsMenu])
 
+  const cancelMoveSubmenuClose = () => {
+    if (moveSubmenuCloseTimerRef.current !== null) {
+      clearTimeout(moveSubmenuCloseTimerRef.current)
+      moveSubmenuCloseTimerRef.current = null
+    }
+  }
+
+  const scheduleMoveSubmenuClose = () => {
+    cancelMoveSubmenuClose()
+    moveSubmenuCloseTimerRef.current = setTimeout(() => {
+      moveSubmenuCloseTimerRef.current = null
+      setMoveSubmenuOpen(false)
+    }, 140)
+  }
+
   useEffect(() => {
+    setMoveSubmenuOpen(false)
+    cancelMoveSubmenuClose()
     if (!memoContextMenu) return
     const closeOnOutsideClick = (event: PointerEvent) => {
-      if (!contextMenuRef.current?.contains(event.target as Node)) setMemoContextMenu(null)
+      const target = event.target as Node
+      if (!contextMenuRef.current?.contains(target) && !moveSubmenuRef.current?.contains(target)) {
+        setMemoContextMenu(null)
+      }
     }
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      if (moveSubmenuRef.current?.contains(document.activeElement)) {
+        setMoveSubmenuOpen(false)
+        moveTriggerRef.current?.focus()
+        return
+      }
       setMemoContextMenu(null)
       contextMenuOriginRef.current?.focus()
     }
-    const closeOnScroll = () => setMemoContextMenu(null)
+    const closeOnScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && (contextMenuRef.current?.contains(target) || moveSubmenuRef.current?.contains(target))) return
+      setMemoContextMenu(null)
+    }
     document.addEventListener('pointerdown', closeOnOutsideClick)
     document.addEventListener('keydown', closeOnEscape)
     window.addEventListener('scroll', closeOnScroll, true)
     window.addEventListener('resize', closeOnScroll)
     return () => {
+      cancelMoveSubmenuClose()
       document.removeEventListener('pointerdown', closeOnOutsideClick)
       document.removeEventListener('keydown', closeOnEscape)
       window.removeEventListener('scroll', closeOnScroll, true)
@@ -1364,7 +1699,31 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
     clampMenu(contextMenuRef.current, memoContextMenu)
     clampMenu(folderContextMenuRef.current, folderContextMenu)
-  }, [memoContextMenu, folderContextMenu])
+    if (memoContextMenu && moveSubmenuOpen && moveSubmenuRef.current && contextMenuRef.current && moveTriggerRef.current) {
+      const submenuEl = moveSubmenuRef.current
+      const menuRect = contextMenuRef.current.getBoundingClientRect()
+      const triggerRect = moveTriggerRef.current.getBoundingClientRect()
+      const subRect = submenuEl.getBoundingClientRect()
+      if (subRect.width || subRect.height) {
+        const preferRight = menuRect.right + 4
+        const fitsRight = preferRight + subRect.width <= window.innerWidth - 8
+        const nextX = fitsRight
+          ? preferRight
+          : Math.max(8, menuRect.left - subRect.width - 4)
+        const preferTop = triggerRect.top - 5
+        const nextY = preferTop + subRect.height > window.innerHeight - 8
+          ? Math.max(8, window.innerHeight - subRect.height - 8)
+          : Math.max(8, preferTop)
+        submenuEl.style.left = `${nextX}px`
+        submenuEl.style.top = `${nextY}px`
+      }
+      if (focusMoveSubmenuOnOpenRef.current) {
+        focusMoveSubmenuOnOpenRef.current = false
+        const firstEnabled = submenuEl.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')
+        firstEnabled?.focus()
+      }
+    }
+  }, [memoContextMenu, folderContextMenu, moveSubmenuOpen, allFolderTreeNodes.length])
 
   const flash = (text: string) => {
     setMessage(text)
@@ -1955,15 +2314,24 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
 
       for (let i = 0; i < (payload.images || []).length; i++) {
         const img = payload.images[i]
-        if (!img.base64Data) continue
+        if (!img.base64Data) {
+          finalMarkdown = finalMarkdown.split(`![${img.alt}](__MEMOS_IMG_${img.key}__)`).join('')
+          continue
+        }
         try {
           const bin = atob(img.base64Data)
           const bytes = new Uint8Array(bin.length)
           for (let j = 0; j < bin.length; j++) {
             bytes[j] = bin.charCodeAt(j)
           }
-          const mime = img.mimeType || 'image/jpeg'
-          const ext = mime.includes('png') ? 'png' : 'jpg'
+          const mime = (img.mimeType || 'image/jpeg').toLowerCase()
+          const ext = mime.includes('png')
+            ? 'png'
+            : mime.includes('webp')
+              ? 'webp'
+              : mime.includes('gif')
+                ? 'gif'
+                : 'jpg'
           const file = new File([bytes], `${img.key || `img_${i + 1}`}.${ext}`, { type: mime })
           const photoId = await saveMemoImage(file)
           savedPhotoIds.push(photoId)
@@ -2160,6 +2528,22 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
         } else if (event.altKey && key === 'c') {
           event.preventDefault()
           void handleCopyRichText()
+          return
+        } else if (event.shiftKey && key === 'e' && selected) {
+          event.preventDefault()
+          void openExportModal(selected)
+          return
+        } else if (!event.altKey && (event.key === '=' || event.key === '+')) {
+          event.preventDefault()
+          void applyMemoFontSizeAction('increase')
+          return
+        } else if (!event.altKey && !event.shiftKey && event.key === '-') {
+          event.preventDefault()
+          void applyMemoFontSizeAction('decrease')
+          return
+        } else if (!event.altKey && !event.shiftKey && event.key === '0') {
+          event.preventDefault()
+          void applyMemoFontSizeAction('reset')
           return
         }
       }
@@ -3140,6 +3524,51 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       )}
                     </button>
                   </div>
+                  <div className="main-mention-toolbar-wrap">
+                    <button
+                      ref={mentionToolbarBtnRef}
+                      type="button"
+                      data-memo-mention-trigger="toolbar"
+                      className={`main-reading-tool-button is-icon ${toolbarMentionOpen ? 'is-active' : ''}`}
+                      disabled={!!selectedConflict || memoBatchBusy}
+                      aria-pressed={toolbarMentionOpen}
+                      aria-haspopup="dialog"
+                      aria-label="引用文章"
+                      title="引用 Memo 文章（也可输入 [[ 或 @）"
+                      onClick={() => {
+                        setShowToolsMenu(false)
+                        setInlineMention(null)
+                        setToolbarMentionOpen((open) => {
+                          if (open) {
+                            setToolbarMentionQuery('')
+                            return false
+                          }
+                          return true
+                        })
+                      }}
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93" />
+                        <path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07L13 19.07" />
+                      </svg>
+                    </button>
+                    {toolbarMentionOpen && (
+                      <MemoMentionPopover
+                        mode="toolbar"
+                        candidates={toolbarMentionCandidates}
+                        activeIndex={Math.min(toolbarMentionActiveIndex, Math.max(0, toolbarMentionCandidates.length - 1))}
+                        query={toolbarMentionQuery}
+                        onQueryChange={setToolbarMentionQuery}
+                        onActiveIndexChange={setToolbarMentionActiveIndex}
+                        onSelect={handleSelectToolbarMention}
+                        onClose={() => {
+                          setToolbarMentionOpen(false)
+                          setToolbarMentionQuery('')
+                          mentionToolbarBtnRef.current?.focus()
+                        }}
+                      />
+                    )}
+                  </div>
                   <div className="main-tools-menu-wrap">
                     <button
                       ref={toolsMenuBtnRef}
@@ -3233,6 +3662,23 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           type="button"
                           role="menuitem"
                           className="main-tools-menu-item"
+                          aria-label="导出 Memo"
+                          onClick={() => {
+                            setShowToolsMenu(false)
+                            void openExportModal(selected)
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M12 3v12m0-12-4 4m4-4 4 4" />
+                            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                          </svg>
+                          <span className="tools-menu-label">导出…</span>
+                          <kbd className="tools-menu-kbd">{kbd('⇧⌘E')}</kbd>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="main-tools-menu-item"
                           aria-label={selected.pinned ? '取消置顶 Memo' : '置顶 Memo'}
                           disabled={!!selectedConflict}
                           onClick={() => {
@@ -3300,6 +3746,39 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           <span className="tools-menu-label">{typewriterMode ? '打字机模式：已开启' : '打字机模式：已关闭'}</span>
                           <kbd className="tools-menu-kbd">{kbd('⌘⌥T')}</kbd>
                         </button>
+                        <div className="main-tools-font-row" role="group" aria-label="正文字号">
+                          <span className="main-tools-font-label">正文字号</span>
+                          <div className="main-tools-font-controls">
+                            <button
+                              type="button"
+                              className="main-tools-font-btn"
+                              aria-label="减小字号"
+                              disabled={typography.fontSize <= MEMO_FONT_SIZES[0]}
+                              onClick={() => void applyMemoFontSizeAction('decrease')}
+                            >
+                              A-
+                            </button>
+                            <button
+                              type="button"
+                              className="main-tools-font-value"
+                              aria-label="重置默认字号"
+                              title={`点击恢复默认（${getDefaultMemoTypographyPreferences().fontSize}px）`}
+                              disabled={typography.fontSize === getDefaultMemoTypographyPreferences().fontSize}
+                              onClick={() => void applyMemoFontSizeAction('reset')}
+                            >
+                              {typography.fontSize}px
+                            </button>
+                            <button
+                              type="button"
+                              className="main-tools-font-btn"
+                              aria-label="增大字号"
+                              disabled={typography.fontSize >= MEMO_FONT_SIZES[MEMO_FONT_SIZES.length - 1]}
+                              onClick={() => void applyMemoFontSizeAction('increase')}
+                            >
+                              A+
+                            </button>
+                          </div>
+                        </div>
                         <button
                           type="button"
                           role="menuitem"
@@ -3597,7 +4076,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
               )}
               {selectedConflict && <button type="button" className="memo-conflict-notice"
                 onClick={() => { void reviewConflict(selectedConflict.recordId) }}>这条 Memo 有多个版本，点击查看并处理</button>}
-              <div className="main-reading-main">
+              <div ref={readingMainRef} className={`main-reading-main ${activePreviewRef ? 'has-ref-preview' : ''}`}>
                 <div className={`main-reading-body is-${readingMode}`}>
                 {readingMode !== 'preview' && (
                   <div
@@ -3634,15 +4113,89 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           if (editorHighlightRef.current && bodyTextareaRef.current) {
                             editorHighlightRef.current.scrollTop = bodyTextareaRef.current.scrollTop
                           }
+                          if (inlineMention && bodyTextareaRef.current) {
+                            setInlineMentionCoords(
+                              computeTextareaPopoverCoords(
+                                bodyTextareaRef.current,
+                                inlineMention.triggerStart,
+                                readingMainRef.current,
+                              ),
+                            )
+                          }
                           handlePaneScroll('editor')
                         }}
                         onSelect={(event) => handleBodySelection(event.currentTarget)}
-                        onClick={(event) => handleBodySelection(event.currentTarget)}
-                        onKeyUp={(event) => handleBodySelection(event.currentTarget)}
+                        onClick={(event) => {
+                          const el = event.currentTarget
+                          handleBodySelection(el)
+                          syncInlineMention(el)
+                          if ((event.metaKey || event.ctrlKey) && el.selectionStart === el.selectionEnd) {
+                            const clickedRef = findMemoReferenceAtOffset(el.value, el.selectionStart ?? 0)
+                            if (clickedRef) {
+                              openMemoQuickPreviewFromMain(clickedRef.href, clickedRef.label)
+                            }
+                          }
+                        }}
+                        onKeyUp={(event) => {
+                          handleBodySelection(event.currentTarget)
+                          if (
+                            event.key === 'ArrowDown' ||
+                            event.key === 'ArrowUp' ||
+                            event.key === 'Enter' ||
+                            event.key === 'Tab' ||
+                            event.key === 'Escape'
+                          ) {
+                            return
+                          }
+                          syncInlineMention(event.currentTarget)
+                        }}
+                        onCompositionEnd={(event) => {
+                          syncInlineMention(event.currentTarget)
+                        }}
                         onKeyDown={(event) => {
                           pendingEnterScrollRef.current = null
                           const isMeta = event.metaKey || event.ctrlKey
                           const isComposing = event.nativeEvent.isComposing || event.keyCode === 229
+                          if (inlineMention && !isMeta && !isComposing) {
+                            if (event.key === 'ArrowDown') {
+                              event.preventDefault()
+                              if (inlineMentionCandidates.length > 0) {
+                                setInlineMentionActiveIndex((prev) => (prev + 1) % inlineMentionCandidates.length)
+                              }
+                              return
+                            }
+                            if (event.key === 'ArrowUp') {
+                              event.preventDefault()
+                              if (inlineMentionCandidates.length > 0) {
+                                setInlineMentionActiveIndex(
+                                  (prev) => (prev - 1 + inlineMentionCandidates.length) % inlineMentionCandidates.length,
+                                )
+                              }
+                              return
+                            }
+                            if (event.key === 'Enter' || event.key === 'Tab') {
+                              if (inlineMentionCandidates.length > 0) {
+                                event.preventDefault()
+                                const chosen =
+                                  inlineMentionCandidates[
+                                    Math.min(inlineMentionActiveIndex, inlineMentionCandidates.length - 1)
+                                  ]
+                                if (chosen) handleSelectInlineMention(chosen.memo)
+                                return
+                              }
+                            }
+                            if (event.key === 'Escape') {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              dismissedMentionRef.current = {
+                                path: selected.path,
+                                triggerStart: inlineMention.triggerStart,
+                              }
+                              setInlineMention(null)
+                              setInlineMentionCoords(null)
+                              return
+                            }
+                          }
                           if (isMeta && !isComposing) {
                             const key = event.key.toLowerCase()
                             if (!event.shiftKey && key === 'z') {
@@ -3670,6 +4223,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                             } else if ((event.shiftKey && key === 's') || (event.shiftKey && key === 'x')) {
                               event.preventDefault()
                               handleWrapText('~~', '~~', '删除线文本')
+                              return
+                            } else if (event.shiftKey && key === 'h') {
+                              event.preventDefault()
+                              handleWrapText('==', '==', '高亮文本')
                               return
                             }
                           } else if (!isMeta && !isComposing) {
@@ -3742,6 +4299,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           pendingEnterScrollRef.current = null
                           editMemo(selected, editMemoDetail(selected.body, event.target.value))
                           handleBodySelection(event.currentTarget)
+                          syncInlineMention(event.currentTarget)
                           if (pendingEnter && pendingEnter.path === selected.path) {
                             const prevScrollTop = pendingEnter.prevScrollTop
                             window.requestAnimationFrame(() => {
@@ -3780,6 +4338,17 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                         findQuery={activeFindQuery}
                         activeMatchIndex={activeFindQuery ? activeDocMatchIndex : -1}
                         onToggleTask={handleToggleTaskInPreview}
+                        resolveMemoLink={resolveMemoLinkForPreview}
+                        onOpenMemoLink={openMemoQuickPreviewFromMain}
+                      />
+                      <MemoBacklinksSection
+                        backlinks={currentBacklinks}
+                        expanded={previewBacklinksExpanded}
+                        variant="inline"
+                        disableNavigate={memoBatchBusy}
+                        onToggle={() => setPreviewBacklinksExpanded((prev) => !prev)}
+                        onPreviewMemo={openMemoQuickPreviewEntry}
+                        onOpenMemo={openMemoFromReference}
                       />
                     </article>
                   </div>
@@ -3795,7 +4364,27 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       : `${memoStats.characters} 字 · 约 ${memoStats.readingTimeMinutes} 分钟`}
                   </div>
                 </div>
-                {outlineHeadings.length > 0 && (
+                {inlineMention && readingMode !== 'preview' && (
+                  <MemoMentionPopover
+                    mode="inline"
+                    candidates={inlineMentionCandidates}
+                    activeIndex={Math.min(inlineMentionActiveIndex, Math.max(0, inlineMentionCandidates.length - 1))}
+                    query={inlineMention.query}
+                    triggerLabel={inlineMention.trigger}
+                    position={inlineMentionCoords}
+                    onActiveIndexChange={setInlineMentionActiveIndex}
+                    onSelect={handleSelectInlineMention}
+                    onClose={() => {
+                      dismissedMentionRef.current = {
+                        path: selected.path,
+                        triggerStart: inlineMention.triggerStart,
+                      }
+                      setInlineMention(null)
+                      setInlineMentionCoords(null)
+                    }}
+                  />
+                )}
+                {outlineHeadings.length > 0 && !activePreviewRef && (
                   <aside className="main-memo-outline is-ag-style" aria-label="文章大纲目录">
                     <nav className="main-memo-outline-list" aria-label="章节导航">
                       {outlineHeadings.map((h) => {
@@ -3823,7 +4412,31 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     </nav>
                   </aside>
                 )}
+                {activePreviewRef && (
+                  <MemoQuickPreviewDrawer
+                    memo={activePreviewMemo}
+                    missingLabel={activePreviewRef.label}
+                    canGoBack={previewRefStack.length > 1}
+                    disableOpenInEditor={memoBatchBusy}
+                    resolveMemoLink={resolveMemoLinkForPreview}
+                    onOpenMemoLink={openMemoQuickPreviewNested}
+                    onGoBack={() => setPreviewRefStack((prev) => prev.slice(0, -1))}
+                    onOpenInEditor={openMemoFromReference}
+                    onClose={() => setPreviewRefStack([])}
+                  />
+                )}
               </div>
+              {readingMode === 'edit' && currentBacklinks.length > 0 && (
+                <MemoBacklinksSection
+                  backlinks={currentBacklinks}
+                  expanded={editBacklinksExpanded}
+                  variant="dock"
+                  disableNavigate={memoBatchBusy}
+                  onToggle={() => setEditBacklinksExpanded((prev) => !prev)}
+                  onPreviewMemo={openMemoQuickPreviewEntry}
+                  onOpenMemo={openMemoFromReference}
+                />
+              )}
             </> : (
               <div className="main-reading-empty">
                 {folderSidebarCollapsed && (
@@ -3851,12 +4464,28 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
         : <PlanInterface key={`${targetPlanId || 'plan'}-${searchNavigation}`} query={planQuery} onMessage={flash} initialPlanId={targetPlanId} onOpenTodo={(id) => {
           setTargetTodoId(id); setTargetPlanId(null); setTodoQuery(''); setSection('Todo')
         }} />}
-      {section === 'Memo' && memoContextMenu && <div ref={contextMenuRef} className="main-memo-context-menu" role="menu"
-        aria-label="Memo 操作" style={{ left: memoContextMenu.x, top: memoContextMenu.y }}>
-        {(() => {
-          const targetMemo = memos.find((memo) => memo.path === memoContextMenu.path)
-          return (
-            <>
+      {section === 'Memo' && memoContextMenu && (() => {
+        const targetMemo = memos.find((memo) => memo.path === memoContextMenu.path)
+        const currentMemoFolder = targetMemo?.folder ? normalizeMemoFolderName(targetMemo.folder) : undefined
+        const canMoveMemo = Boolean(
+          targetMemo && (allFolderTreeNodes.some((node) => node.path !== currentMemoFolder) || currentMemoFolder),
+        )
+        return (
+          <>
+            <div
+              ref={contextMenuRef}
+              className="main-memo-context-menu"
+              role="menu"
+              aria-label="Memo 操作"
+              style={{ left: memoContextMenu.x, top: memoContextMenu.y }}
+              onMouseOver={(event) => {
+                if (!moveSubmenuOpen) return
+                const hoveredBtn = (event.target as HTMLElement | null)?.closest('button[role="menuitem"]')
+                if (hoveredBtn && hoveredBtn !== moveTriggerRef.current) {
+                  scheduleMoveSubmenuClose()
+                }
+              }}
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -4010,14 +4639,15 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                   onClick={() => {
                     contextMenuOriginRef.current?.focus()
                     setMemoContextMenu(null)
-                    exportSingleMemo(targetMemo)
+                    void openExportModal(targetMemo)
                   }}
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M12 3v12m0-12-4 4m4-4 4 4" />
                     <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
                   </svg>
-                  <span className="context-menu-label">导出 Markdown</span>
+                  <span className="context-menu-label">导出…</span>
+                  <kbd className="context-menu-kbd">{kbd('⇧⌘E')}</kbd>
                 </button>
               )}
               <button
@@ -4035,22 +4665,43 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                 </svg>
                 <span className="context-menu-label">多选</span>
               </button>
-              {targetMemo && allFoldersInTreeOrder.filter((f) => f !== targetMemo.folder).length > 0 && (
-                <>
-                  <div className="main-context-menu-divider" role="separator" />
-                  {allFoldersInTreeOrder.filter((f) => f !== targetMemo.folder).map((folder) => (
-                    <button key={folder} type="button" role="menuitem" className="is-neutral" onClick={() => {
-                      contextMenuOriginRef.current?.focus()
-                      setMemoContextMenu(null)
-                      moveMemoToFolder(targetMemo, folder)
-                    }}>
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z" />
-                      </svg>
-                      <span className="context-menu-label">移至「{folder}」</span>
-                    </button>
-                  ))}
-                </>
+              {canMoveMemo && (
+                <button
+                  ref={moveTriggerRef}
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={moveSubmenuOpen}
+                  className={`is-neutral context-menu-submenu-trigger ${moveSubmenuOpen ? 'is-submenu-open' : ''}`}
+                  onMouseEnter={() => {
+                    cancelMoveSubmenuClose()
+                    setMoveSubmenuOpen(true)
+                  }}
+                  onMouseLeave={scheduleMoveSubmenuClose}
+                  onClick={() => {
+                    cancelMoveSubmenuClose()
+                    setMoveSubmenuOpen((open) => !open)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowRight' || event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      cancelMoveSubmenuClose()
+                      focusMoveSubmenuOnOpenRef.current = true
+                      setMoveSubmenuOpen(true)
+                    } else if (event.key === 'ArrowLeft' && moveSubmenuOpen) {
+                      event.preventDefault()
+                      setMoveSubmenuOpen(false)
+                    }
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z" />
+                  </svg>
+                  <span className="context-menu-label">移至</span>
+                  <span className="context-menu-submenu-chevron" aria-hidden="true">
+                    <ChevronIcon direction="right" />
+                  </span>
+                </button>
               )}
               <div className="main-context-menu-divider" role="separator" />
               <button type="button" role="menuitem" onClick={() => {
@@ -4063,10 +4714,93 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                 <span className="context-menu-label">删除 Memo</span>
                 <kbd className="context-menu-kbd">{kbd('⌘⌫')}</kbd>
               </button>
-            </>
-          )
-        })()}
-      </div>}
+            </div>
+            {canMoveMemo && targetMemo && moveSubmenuOpen && (
+              <div
+                ref={moveSubmenuRef}
+                className="main-memo-context-menu main-memo-context-submenu"
+                role="menu"
+                aria-label="移至文件夹"
+                style={{ left: memoContextMenu.x, top: memoContextMenu.y }}
+                onMouseEnter={cancelMoveSubmenuClose}
+                onMouseLeave={scheduleMoveSubmenuClose}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowLeft') {
+                    event.preventDefault()
+                    setMoveSubmenuOpen(false)
+                    moveTriggerRef.current?.focus()
+                    return
+                  }
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    const items = [...(moveSubmenuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') || [])]
+                    if (!items.length) return
+                    event.preventDefault()
+                    const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+                    const nextIdx = event.key === 'ArrowDown'
+                      ? (idx + 1) % items.length
+                      : (idx <= 0 ? items.length - 1 : idx - 1)
+                    items[nextIdx]?.focus()
+                  }
+                }}
+              >
+                {allFolderTreeNodes.map((node) => {
+                  const isCurrent = node.path === currentMemoFolder
+                  return (
+                    <button
+                      key={node.path}
+                      type="button"
+                      role="menuitem"
+                      disabled={isCurrent}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      title={node.path}
+                      className={`is-neutral context-submenu-folder-item ${isCurrent ? 'is-current-folder' : ''}`}
+                      style={{ '--folder-depth': Math.min(node.depth, 5) } as CSSProperties}
+                      onClick={() => {
+                        contextMenuOriginRef.current?.focus()
+                        setMoveSubmenuOpen(false)
+                        setMemoContextMenu(null)
+                        moveMemoToFolder(targetMemo, node.path)
+                      }}
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z" />
+                      </svg>
+                      <span className="context-menu-label">{node.baseName}</span>
+                      {isCurrent && (
+                        <svg className="context-submenu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m3.5 8.5 3 3 6-6.5" />
+                        </svg>
+                      )}
+                    </button>
+                  )
+                })}
+                {currentMemoFolder && (
+                  <>
+                    <div className="main-context-menu-divider" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="is-neutral context-submenu-unfile-item"
+                      onClick={() => {
+                        contextMenuOriginRef.current?.focus()
+                        setMoveSubmenuOpen(false)
+                        setMemoContextMenu(null)
+                        moveMemoToFolder(targetMemo, undefined)
+                      }}
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z" />
+                        <path d="M9 13h6" />
+                      </svg>
+                      <span className="context-menu-label">移出文件夹</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )
+      })()}
       {section === 'Memo' && folderContextMenu && (
         <div
           ref={folderContextMenuRef}
@@ -4187,6 +4921,19 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
           )}
         </div>
       )}
+      {section === 'Memo' && exportMemoPath && (() => {
+        const exportMemo = memos.find((m) => m.path === exportMemoPath)
+        if (!exportMemo) return null
+        return (
+          <MemoExportModal
+            memo={exportMemo}
+            localMemosDir={exportLocalMemosDir}
+            resolveMemoTitle={(href) => resolveMemoLinkForPreview(href)?.title ?? null}
+            onClose={() => setExportMemoPath(null)}
+            onExported={(msg) => flash(msg)}
+          />
+        )
+      })()}
       {section === 'Memo' && infoMemoPath && (() => {
         const infoMemo = memos.find((m) => m.path === infoMemoPath)
         if (!infoMemo) return null
@@ -4316,6 +5063,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     <span>专注写作禅模式</span>
                     <span className="shortcut-badge">{kbd('⌘ ⇧ F')}</span>
                   </div>
+                  <div className="shortcuts-row">
+                    <span>调整字号（增大 / 减小 / 重置）</span>
+                    <span className="shortcut-badge">{kbd('⌘ + / ⌘ - / ⌘ 0')}</span>
+                  </div>
                 </div>
               </section>
 
@@ -4327,8 +5078,24 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     <span className="shortcut-badge">{kbd('⌘ F')}</span>
                   </div>
                   <div className="shortcuts-row">
+                    <span>引用 Memo 文章</span>
+                    <span className="shortcut-badge">[[ / 【【 / @</span>
+                  </div>
+                  <div className="shortcuts-row">
+                    <span>高亮选中文本</span>
+                    <span className="shortcut-badge">{kbd('⌘ ⇧ H')}</span>
+                  </div>
+                  <div className="shortcuts-row">
                     <span>复制为富文本</span>
                     <span className="shortcut-badge">{kbd('⌘ ⌥ C')}</span>
+                  </div>
+                  <div className="shortcuts-row">
+                    <span>导出 Memo（HTML / PDF / 长图）</span>
+                    <span className="shortcut-badge">{kbd('⇧ ⌘ E')}</span>
+                  </div>
+                  <div className="shortcuts-row">
+                    <span>增大 / 减小 / 默认字号</span>
+                    <span className="shortcut-badge">{kbd('⌘ =')} / {kbd('⌘ -')} / {kbd('⌘ 0')}</span>
                   </div>
                   <div className="shortcuts-row">
                     <span>{revealLabel}</span>

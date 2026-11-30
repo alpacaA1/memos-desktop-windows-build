@@ -1,3 +1,5 @@
+import { parseMemoLinkUri } from './memo-references'
+
 export interface TextMatchRange {
   start: number
   end: number
@@ -450,7 +452,7 @@ export interface MarkdownTemplate {
 }
 
 export const INLINE_TOKEN_REGEX =
-  /(`[^`\n]+`)|(!\[([^\]]*)\]\(([^)\s]+)\))|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|(\*([^*\n]+)\*)|(~~([^~\n]+)~~)/g
+  /(`[^`\n]+`)|(!\[([^\]]*)\]\(([^)\s]+)\))|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|(\*([^*\n]+)\*)|(~~([^~\n]+)~~)|(==([^=\n]+(?:=[^=\n]+)*)==)/g
 
 export const MEMO_QUICK_TEMPLATES: MarkdownTemplate[] = [
   {
@@ -569,12 +571,14 @@ export function markdownToRichHtml(markdown: string): string {
         if (src.startsWith('memo-photo://')) {
           result += `<span style="display: block; margin: 12px 0; padding: 12px 16px; border: 1px dashed #d1d5db; border-radius: 6px; color: #6b7280; font-size: 13px; text-align: center;">[本地照片: ${alt}]</span>`
         } else if (isSafeMarkdownImageSrc(src)) {
-          result += `<img src="${encodeURI(src)}" alt="${alt}" style="max-width: 100%; border-radius: 6px; margin: 12px 0; display: block;" />`
+          result += `<img src="${encodeURI(src)}" alt="${alt}" referrerpolicy="no-referrer" style="max-width: 100%; border-radius: 6px; margin: 12px 0; display: block;" />`
         }
       } else if (match[5] !== undefined) {
         const linkText = escapeHtml(match[6])
         const href = match[7]
-        if (isSafeMarkdownHref(href)) {
+        if (parseMemoLinkUri(href)) {
+          result += `<span style="display: inline-block; padding: 1px 6px; border-radius: 4px; background-color: #eff6ff; color: #2563eb; font-size: 0.94em;">${linkText}</span>`
+        } else if (isSafeMarkdownHref(href)) {
           result += `<a href="${encodeURI(href)}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline; text-underline-offset: 3px;">${linkText}</a>`
         } else {
           result += linkText
@@ -587,6 +591,8 @@ export function markdownToRichHtml(markdown: string): string {
         result += `<em style="font-style: italic;">${escapeHtml(match[13])}</em>`
       } else if (match[14] !== undefined) {
         result += `<del style="text-decoration: line-through; color: #9ca3af;">${escapeHtml(match[15])}</del>`
+      } else if (match[16] !== undefined) {
+        result += `<mark style="padding: 1px 4px; border-radius: 3px; background-color: #fef08a; color: #111827;">${escapeHtml(match[17])}</mark>`
       }
       lastIndex = inlineRegex.lastIndex
     }

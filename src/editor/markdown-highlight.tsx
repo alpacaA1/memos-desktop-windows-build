@@ -9,14 +9,17 @@ export type HighlightTokenKind =
   | 'inline-code'
   | 'code-block'
   | 'bold'
+  | 'mark'
   | 'link'
+  | 'memo-ref'
 
 export interface HighlightSegment {
   text: string
   kind: HighlightTokenKind
 }
 
-const INLINE_PATTERN = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\))/g
+const INLINE_PATTERN = /(`[^`\n]+`|\*\*[^*\n]+\*\*|==[^=\n]+(?:=[^=\n]+)*==|\[[^\]\n]+\]\([^)\n]+\))/g
+const MEMO_REF_TOKEN_PATTERN = /^\[[^\]\n]+\]\(memo:\/\/[^)\s]+\)$/
 
 function tokenizeInline(text: string): HighlightSegment[] {
   const segments: HighlightSegment[] = []
@@ -32,6 +35,10 @@ function tokenizeInline(text: string): HighlightSegment[] {
       segments.push({ text: token, kind: 'inline-code' })
     } else if (token.startsWith('**')) {
       segments.push({ text: token, kind: 'bold' })
+    } else if (token.startsWith('==')) {
+      segments.push({ text: token, kind: 'mark' })
+    } else if (MEMO_REF_TOKEN_PATTERN.test(token)) {
+      segments.push({ text: token, kind: 'memo-ref' })
     } else {
       segments.push({ text: token, kind: 'link' })
     }

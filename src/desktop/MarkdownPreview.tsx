@@ -12,6 +12,12 @@ import {
   type MarkdownBlock,
 } from '../shared/markdown-render'
 import { cachePlanPhotoDisplayUrl, evictPlanPhotoDisplayUrl, getPlanPhotoForDisplay, peekPlanPhotoDisplayUrl } from '../shared/plan-photos'
+import { parseMemoLinkUri } from '../shared/memo-references'
+
+export interface MemoLinkResolution {
+  title: string
+  exists: boolean
+}
 
 interface MarkdownPreviewProps {
   title: string
@@ -20,6 +26,14 @@ interface MarkdownPreviewProps {
   activeMatchIndex?: number
   onToggleTask?: (taskIndex: number, newChecked: boolean) => void
   onOpenImage?: (src: string, alt: string) => void
+  resolveMemoLink?: (href: string) => MemoLinkResolution | null
+  onOpenMemoLink?: (href: string, label: string) => void
+}
+
+interface InlineRenderHooks {
+  onImageClick?: (src: string, alt: string) => void
+  resolveMemoLink?: (href: string) => MemoLinkResolution | null
+  onOpenMemoLink?: (href: string, label: string) => void
 }
 
 interface MatchCounter {
@@ -141,8 +155,9 @@ function renderInline(
   activeMatchIndex: number,
   counter: MatchCounter,
   keyPrefix: string,
-  onImageClick?: (src: string, alt: string) => void,
+  hooks?: InlineRenderHooks,
 ): ReactNode[] {
+  const onImageClick = hooks?.onImageClick
   const nodes: ReactNode[] = []
   let lastIndex = 0
   let tokenIndex = 0
@@ -182,6 +197,7 @@ function renderInline(
               src={src}
               alt={alt}
               loading="lazy"
+              referrerPolicy="no-referrer"
               className={`memo-md-image ${onImageClick ? 'is-clickable' : ''}`}
               onClick={onImageClick ? () => onImageClick(src, alt) : undefined}
             />
@@ -193,7 +209,43 @@ function renderInline(
     } else if (match[5] !== undefined) {
       const label = match[6]
       const url = match[7]
-      if (isSafeMarkdownHref(url)) {
+      if (parseMemoLinkUri(url)) {
+        const resolved = hooks?.resolveMemoLink ? hooks.resolveMemoLink(url) : null
+        const isMissing = resolved !== null && !resolved.exists
+        const tooltip = isMissing
+          ? '被引用的 Memo 已删除或不存在'
+          : resolved?.title
+            ? `快速预览：${resolved.title}`
+            : `快速预览：${label}`
+        nodes.push(
+          <button
+            key={key}
+            type="button"
+            className={`memo-md-ref-link ${isMissing ? 'is-missing' : ''}`}
+            data-memo-href={url}
+            title={tooltip}
+            aria-label={isMissing ? `${label}（已删除）` : `快速预览引用的文章：${label}`}
+            onClick={() => hooks?.onOpenMemoLink?.(url, label)}
+          >
+            <svg
+              className="memo-md-ref-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+              <path d="M9 2.5v3.5h3.5" />
+            </svg>
+            <span className="memo-md-ref-label">
+              {renderHighlightedText(label, findQuery, activeMatchIndex, counter, key)}
+            </span>
+          </button>,
+        )
+      } else if (isSafeMarkdownHref(url)) {
         nodes.push(
           <a key={key} href={url} target="_blank" rel="noopener noreferrer" className="memo-md-link">
             {renderHighlightedText(label, findQuery, activeMatchIndex, counter, key)}
@@ -226,6 +278,12 @@ function renderInline(
           {renderHighlightedText(match[15], findQuery, activeMatchIndex, counter, key)}
         </del>,
       )
+    } else if (match[16] !== undefined) {
+      nodes.push(
+        <mark key={key} className="memo-md-mark">
+          {renderHighlightedText(match[17], findQuery, activeMatchIndex, counter, key)}
+        </mark>,
+      )
     }
     lastIndex = INLINE_TOKEN_REGEX.lastIndex
   }
@@ -251,14 +309,14 @@ function renderParagraphWithBreaks(
   activeMatchIndex: number,
   counter: MatchCounter,
   keyPrefix: string,
-  onImageClick?: (src: string, alt: string) => void,
+  hooks?: InlineRenderHooks,
 ): ReactNode[] {
   const lines = text.split('\n')
   const result: ReactNode[] = []
   lines.forEach((line, index) => {
     if (index > 0) result.push(<br key={`${keyPrefix}-br-${index}`} />)
     result.push(
-      ...renderInline(line, findQuery, activeMatchIndex, counter, `${keyPrefix}-ln-${index}`, onImageClick),
+      ...renderInline(line, findQuery, activeMatchIndex, counter, `${keyPrefix}-ln-${index}`, hooks),
     )
   })
   return result
@@ -276,7 +334,7 @@ function renderBlock(
   onToggleTask?: (taskIndex: number, newChecked: boolean) => void,
   onCopyCode?: (code: string, blockKey: string) => void,
   copiedCodeKey?: string | null,
-  onImageClick?: (src: string, alt: string) => void,
+  hooks?: InlineRenderHooks,
 ): ReactNode {
   const key = `${keyPrefix}-b-${index}`
   switch (block.type) {
@@ -287,14 +345,14 @@ function renderBlock(
       const id = `heading-${headingIdx}-${slug}`
       return (
         <Tag key={key} id={id} className={`memo-md-heading is-h${block.level}`}>
-          {renderInline(block.text, findQuery, activeMatchIndex, counter, key, onImageClick)}
+          {renderInline(block.text, findQuery, activeMatchIndex, counter, key, hooks)}
         </Tag>
       )
     }
     case 'paragraph':
       return (
         <p key={key} className="memo-md-paragraph">
-          {renderParagraphWithBreaks(block.text, findQuery, activeMatchIndex, counter, key, onImageClick)}
+          {renderParagraphWithBreaks(block.text, findQuery, activeMatchIndex, counter, key, hooks)}
         </p>
       )
     case 'hr':
@@ -365,7 +423,7 @@ function renderBlock(
               onToggleTask,
               onCopyCode,
               copiedCodeKey,
-              onImageClick,
+              hooks,
             ),
           )}
         </blockquote>
@@ -402,7 +460,7 @@ function renderBlock(
                   />
                 )}
                 <span>
-                  {renderInline(item.text, findQuery, activeMatchIndex, counter, `${key}-li-${itemIdx}`, onImageClick)}
+                  {renderInline(item.text, findQuery, activeMatchIndex, counter, `${key}-li-${itemIdx}`, hooks)}
                 </span>
                 {item.children?.map((child, childIdx) =>
                   renderBlock(
@@ -417,7 +475,7 @@ function renderBlock(
                     onToggleTask,
                     onCopyCode,
                     copiedCodeKey,
-                    onImageClick,
+                    hooks,
                   ),
                 )}
               </li>
@@ -437,7 +495,7 @@ function renderBlock(
                     key={`${key}-th-${colIdx}`}
                     style={block.aligns[colIdx] ? { textAlign: block.aligns[colIdx]! } : undefined}
                   >
-                    {renderInline(header, findQuery, activeMatchIndex, counter, `${key}-th-${colIdx}`, onImageClick)}
+                    {renderInline(header, findQuery, activeMatchIndex, counter, `${key}-th-${colIdx}`, hooks)}
                   </th>
                 ))}
               </tr>
@@ -456,7 +514,7 @@ function renderBlock(
                         activeMatchIndex,
                         counter,
                         `${key}-td-${rowIdx}-${colIdx}`,
-                        onImageClick,
+                        hooks,
                       )}
                     </td>
                   ))}
@@ -476,6 +534,8 @@ export function MarkdownPreview({
   activeMatchIndex = 0,
   onToggleTask,
   onOpenImage,
+  resolveMemoLink,
+  onOpenMemoLink,
 }: MarkdownPreviewProps) {
   const blocks = parseMarkdownBlocks(body)
   const counter: MatchCounter = { current: 0 }
@@ -513,6 +573,12 @@ export function MarkdownPreview({
     setLightbox({ src, alt })
   }
 
+  const inlineHooks: InlineRenderHooks = {
+    onImageClick: handleImageClick,
+    resolveMemoLink,
+    onOpenMemoLink,
+  }
+
   return (
     <div className="main-markdown-preview" aria-label="Memo Markdown 预览">
       {title && (
@@ -534,7 +600,7 @@ export function MarkdownPreview({
             onToggleTask,
             handleCopyCode,
             copiedCodeKey,
-            handleImageClick,
+            inlineHooks,
           ),
         )
       ) : (
@@ -550,7 +616,7 @@ export function MarkdownPreview({
           onClick={() => setLightbox(null)}
         >
           <div className="memo-lightbox-content" onClick={(e) => e.stopPropagation()}>
-            <img src={lightbox.src} alt={lightbox.alt} className="memo-lightbox-img" />
+            <img src={lightbox.src} alt={lightbox.alt} referrerPolicy="no-referrer" className="memo-lightbox-img" />
             <div className="memo-lightbox-bar">
               <span className="memo-lightbox-alt">{lightbox.alt}</span>
               <button

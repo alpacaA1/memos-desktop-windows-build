@@ -12,6 +12,7 @@ interface MemoQuickPreviewDrawerProps {
   onOpenMemoLink: (href: string, label: string) => void
   onGoBack: () => void
   onOpenInEditor: (memo: SavedMemoEntry) => void
+  onOpenInSidePane?: (memo: SavedMemoEntry) => void
   onClose: () => void
 }
 
@@ -31,6 +32,7 @@ export function MemoQuickPreviewDrawer({
   onOpenMemoLink,
   onGoBack,
   onOpenInEditor,
+  onOpenInSidePane,
   onClose,
 }: MemoQuickPreviewDrawerProps) {
   useEffect(() => {
@@ -73,6 +75,16 @@ export function MemoQuickPreviewDrawer({
           <span className="memo-ref-preview-badge">引用预览</span>
         </div>
         <div className="memo-ref-preview-header-actions">
+          {memo && onOpenInSidePane && (
+            <button
+              type="button"
+              className="memo-ref-preview-side-btn"
+              disabled={disableOpenInEditor}
+              onClick={() => onOpenInSidePane(memo)}
+            >
+              侧栏编辑
+            </button>
+          )}
           {memo && (
             <button
               type="button"

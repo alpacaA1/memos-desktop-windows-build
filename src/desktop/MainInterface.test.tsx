@@ -384,7 +384,7 @@ describe('MainInterface', () => {
     expect(localStorage.getItem('memos_main_sidebar_width')).toBe('400')
   })
 
-  it('creates a Memo in the main window only inside a selected folder and focuses its title', async () => {
+  it('creates a Memo in the selected folder and focuses its title', async () => {
     localStorage.setItem('memos_folders_list', JSON.stringify(['随手记']))
     await act(async () => root.render(<MainInterface />))
     const createBtn = container.querySelector('.main-create-button') as HTMLButtonElement
@@ -393,7 +393,7 @@ describe('MainInterface', () => {
 
     const allBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
     await act(async () => allBtn.click())
-    expect(createBtn.disabled).toBe(true)
+    expect(createBtn.disabled).toBe(false)
 
     const folderBtn = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('随手记'))!
     await act(async () => folderBtn.click())
@@ -408,6 +408,83 @@ describe('MainInterface', () => {
     expect(saved).toHaveLength(3)
     expect(saved[0].folder).toBe('随手记')
     expect(invokeMock).toHaveBeenCalledWith('save_local_memo', expect.objectContaining({ filename: saved[0].path }))
+  })
+
+  it('creates a Memo in the selected Memo’s folder from 全部 with the button or shortcut', async () => {
+    localStorage.setItem('memos_folders_list', JSON.stringify(['读书', '工作']))
+    const memos = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    memos[1].folder = '工作'
+    localStorage.setItem('memos_saved_list', JSON.stringify(memos))
+    await act(async () => root.render(<MainInterface />))
+
+    const allButton = container.querySelector('.main-folder-all-wrap .main-folder-item')!
+    expect(allButton.getAttribute('aria-current')).toBe('true')
+    const selectedRow = container.querySelector<HTMLButtonElement>('.main-memo-row[data-memo-path="two.md"]')!
+    await act(async () => selectedRow.click())
+    expect(selectedRow.classList.contains('is-selected')).toBe(true)
+    const createButton = container.querySelector<HTMLButtonElement>('.main-create-button')!
+    expect(createButton.disabled).toBe(false)
+    await act(async () => createButton.click())
+    const saved = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    expect(saved).toHaveLength(3)
+    expect(saved[0].folder).toBe('工作')
+    expect(allButton.getAttribute('aria-current')).toBe('true')
+
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true })))
+    const savedAfterShortcut = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    expect(savedAfterShortcut).toHaveLength(4)
+    expect(savedAfterShortcut[0].folder).toBe('工作')
+  })
+
+  it('creates a Memo in the first folder from 全部 with no selected Memo', async () => {
+    localStorage.setItem('memos_folders_list', JSON.stringify(['读书', '工作']))
+    localStorage.setItem('memos_saved_list', JSON.stringify([]))
+    await act(async () => root.render(<MainInterface />))
+
+    expect(container.querySelector('.main-memo-row.is-selected')).toBeNull()
+    const createButton = container.querySelector<HTMLButtonElement>('.main-create-button')!
+    expect(createButton.disabled).toBe(false)
+    await act(async () => createButton.click())
+
+    const saved = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    expect(saved).toHaveLength(1)
+    expect(saved[0].folder).toBe('读书')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
+  })
+
+  it('counts normalized empty folders as 未分类 and creates unfoldered Memos in both panes', async () => {
+    const memos = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    localStorage.setItem('memos_folders_list', JSON.stringify(['读书']))
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      ...memos,
+      { ...memos[0], id: 'empty', path: 'empty.md', folder: ' / . / ', body: '空路径\n正文' },
+      { ...memos[1], id: 'filed', path: 'filed.md', folder: '读书', body: '读书笔记\n正文' },
+    ]))
+    await act(async () => root.render(<MainInterface />))
+
+    const uncategorized = [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')]
+      .find((button) => button.querySelector('.main-folder-name')?.textContent === '未分类')!
+    expect(uncategorized.querySelector('.main-folder-count')?.textContent).toBe('3')
+    await act(async () => uncategorized.click())
+    expect([...container.querySelectorAll('.main-memo-row strong')].map((row) => row.textContent).sort())
+      .toEqual(['个人想法', '会议记录', '空路径'])
+
+    const createButton = container.querySelector<HTMLButtonElement>('.main-create-button')!
+    expect(createButton.disabled).toBe(false)
+    await act(async () => createButton.click())
+    expect(uncategorized.getAttribute('aria-current')).toBe('true')
+    expect(uncategorized.querySelector('.main-folder-count')?.textContent).toBe('4')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(4)
+    const afterCreate = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    expect(afterCreate).toHaveLength(5)
+    expect(afterCreate[0]).not.toHaveProperty('folder')
+
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, shiftKey: true })))
+    const afterSidePaneCreate = JSON.parse(localStorage.getItem('memos_saved_list')!)
+    expect(afterSidePaneCreate).toHaveLength(6)
+    expect(afterSidePaneCreate[0].id).not.toBe(afterCreate[0].id)
+    expect(afterSidePaneCreate[0]).not.toHaveProperty('folder')
+    expect(container.querySelector('.memo-side-pane')).toBeTruthy()
   })
 
   it('deletes a Memo through an in-app confirmation without a browser confirm dialog', async () => {
@@ -861,17 +938,23 @@ describe('MainInterface', () => {
     const rowTitles = () => [...container.querySelectorAll('.main-memo-row strong')].map((el) => el.textContent)
     expect(rowTitles()).toEqual(['B 笔记', 'A 笔记'])
 
-    // Select second memo and pin it
-    await act(async () => (container.querySelectorAll('.main-memo-row')[1] as HTMLButtonElement).click())
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="置顶 Memo"]')!.click())
+    // Select second memo and pin it via list context menu
+    const secondRow = container.querySelectorAll('.main-memo-row')[1] as HTMLButtonElement
+    await act(async () => secondRow.click())
+    await act(async () => {
+      secondRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 100 }))
+    })
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('置顶 Memo'))!.click())
     expect(rowTitles()).toEqual(['置顶 · A 笔记', 'B 笔记'])
     expect(container.querySelector('.main-day-label')?.textContent).toBe('置顶')
     expect(JSON.parse(localStorage.getItem('memos_saved_list') || '[]').find((m: { id: string }) => m.id === 'm2').pinned).toBe(true)
 
-    // Unpin and sort by title ascending
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="取消置顶 Memo"]')!.click())
+    // Unpin via list context menu and sort by title ascending
+    const pinnedRow = container.querySelectorAll('.main-memo-row')[0] as HTMLButtonElement
+    await act(async () => {
+      pinnedRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 100 }))
+    })
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.main-memo-context-menu button')].find((b) => b.textContent?.includes('取消置顶 Memo'))!.click())
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Memo 排序方式"]')!.click())
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((opt) => opt.textContent?.includes('按标题 · 升序'))!.click())
     expect(rowTitles()).toEqual(['A 笔记', 'B 笔记'])
@@ -965,13 +1048,25 @@ describe('MainInterface', () => {
     const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
     expect(textarea.value).toBe('这是 Memos 客户端，支持排版！\n\n结尾')
 
-    // Insert template
+    // Insert template via submenu and verify redundant items are no longer in the tools menu
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多写作工具"]')!.click())
+    const toolsMenu = container.querySelector('.main-tools-menu')!
+    expect(toolsMenu.querySelector('[aria-label="正文字号"]')).toBeNull()
+    expect(toolsMenu.querySelector('[aria-label="打字机模式"]')).toBeNull()
+    expect(toolsMenu.querySelector('[aria-label="置顶 Memo"]')).toBeNull()
+    expect(toolsMenu.querySelector('[aria-label="在访达中显示"]')).toBeNull()
+    expect(toolsMenu.querySelector('[aria-label="在外部应用中打开"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="插入模板：任务清单"]')).toBeNull()
+
+    const templateTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="插入模板"]')!
+    expect(templateTrigger).toBeTruthy()
+    await act(async () => templateTrigger.click())
     const taskListOption = container.querySelector<HTMLButtonElement>('button[aria-label="插入模板：任务清单"]')!
     expect(taskListOption).toBeTruthy()
     await act(async () => taskListOption.click())
 
     expect(textarea.value).toContain('- [ ] 待办事项 1')
+    expect(container.querySelector('.main-tools-menu')).toBeNull()
   })
 
   it('supports zen mode toggle and escape exit', async () => {
@@ -1130,7 +1225,8 @@ describe('MainInterface', () => {
     })
     expect(container.querySelector('.shortcuts-modal-backdrop')).toBeNull()
 
-    // 6. Cmd+N in 全部 does not create a Memo; after creating/selecting a folder it creates one inside that folder
+    // 6. With no folders, Cmd+N in 全部 starts folder creation. Once the folder exists, it creates a Memo there.
+    expect(container.querySelector<HTMLButtonElement>('.main-create-button')!.disabled).toBe(true)
     const initialRows = container.querySelectorAll('.main-memo-row').length
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
@@ -1138,6 +1234,7 @@ describe('MainInterface', () => {
     expect(container.querySelectorAll('.main-memo-row').length).toBe(initialRows)
     const newFolderInput = container.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')!
     expect(newFolderInput).toBeTruthy()
+    expect(container.textContent).toContain('请先新建并选择一个文件夹')
     await act(async () => {
       typeInto(newFolderInput, '工作')
     })
@@ -1157,18 +1254,30 @@ describe('MainInterface', () => {
     ]))
     await act(async () => root.render(<MainInterface />))
 
-    // 1. Folder sidebar shows 全部 (2) and synced folder 产品设计 (1), without 未分类, and defaults to first folder 产品设计
+    // 1. Folder sidebar defaults to 全部 and shows 未分类 above the synced folders
     const folderSidebar = container.querySelector('.main-folder-sidebar')!
     expect(folderSidebar).toBeTruthy()
     expect(folderSidebar.textContent).toContain('全部')
     expect(folderSidebar.textContent).not.toContain('全部 Memo')
-    expect(folderSidebar.textContent).not.toContain('未分类')
     expect(folderSidebar.textContent).toContain('产品设计')
+    const [initialAllBtn, uncategorizedBtn] = folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')
+    expect(initialAllBtn.querySelector('.main-folder-name')?.textContent).toBe('全部')
+    expect(initialAllBtn.querySelector('.main-folder-count')?.textContent).toBe('2')
+    expect(initialAllBtn.classList.contains('is-selected')).toBe(true)
+    expect(uncategorizedBtn.querySelector('.main-folder-name')?.textContent).toBe('未分类')
+    expect(uncategorizedBtn.querySelector('.main-folder-count')?.textContent).toBe('1')
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
+
+    await act(async () => uncategorizedBtn.click())
+    expect(uncategorizedBtn.classList.contains('is-selected')).toBe(true)
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(1)
-    expect(container.querySelector('.main-memo-row')?.textContent).toContain('架构设计')
+    expect(container.querySelector('.main-memo-row')?.textContent).toContain('随手记')
+    await act(async () => {
+      uncategorizedBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    })
+    expect(container.querySelector('[aria-label="文件夹操作"]')).toBeNull()
 
     // 2. Click 全部 -> shows all 2 memos
-    const initialAllBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
     await act(async () => initialAllBtn.click())
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
 
@@ -1194,12 +1303,10 @@ describe('MainInterface', () => {
     expect(container.querySelector('.main-create-button')?.textContent).toBe('新增')
     expect((container.querySelector('.main-create-button') as HTMLButtonElement).disabled).toBe(false)
 
-    // 4. Switch to 全部 and move「随手记」into「读书笔记」via context menu
-    const allBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.startsWith('全部'))!
-    await act(async () => allBtn.click())
-    const rows = container.querySelectorAll<HTMLButtonElement>('.main-memo-row')
+    // 4. Move the last uncategorized Memo into「读书笔记」via context menu
+    await act(async () => uncategorizedBtn.click())
     await act(async () => {
-      rows[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+      container.querySelector('.main-memo-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
     })
     const moveTrigger = container.querySelector<HTMLButtonElement>('.main-memo-context-menu .context-menu-submenu-trigger')!
     expect(moveTrigger).toBeTruthy()
@@ -1208,9 +1315,13 @@ describe('MainInterface', () => {
     await act(async () => moveTrigger.click())
     const moveSubmenu = container.querySelector('.main-memo-context-submenu')!
     expect(moveSubmenu).toBeTruthy()
+    expect(moveSubmenu.textContent).not.toContain('未分类')
     const moveBtn = [...moveSubmenu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')].find((b) => b.textContent === '读书笔记')!
     expect(moveBtn).toBeTruthy()
     await act(async () => moveBtn.click())
+    expect(folderSidebar.textContent).not.toContain('未分类')
+    expect(initialAllBtn.classList.contains('is-selected')).toBe(true)
+    expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
 
     // Filter by「读书笔记」-> shows「随手记」
     const readingFolderBtn = [...folderSidebar.querySelectorAll<HTMLButtonElement>('.main-folder-item')].find((b) => b.textContent?.includes('读书笔记'))!
@@ -1553,6 +1664,8 @@ describe('MainInterface', () => {
     await act(async () => root.render(<MainInterface />))
 
     // 1. Right-click 11.18 周三 -> 多选 -> auto-selects it, hides 新增, shows right-pane batch panel
+    const daily = container.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Daily"] .main-folder-item')!
+    await act(async () => daily.click())
     const rows = () => [...container.querySelectorAll<HTMLButtonElement>('.main-memo-row')]
     await act(async () => {
       rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
@@ -1664,7 +1777,9 @@ describe('MainInterface', () => {
     ]))
 
     await act(async () => root.render(<MainInterface />))
-    // Defaults to first folder ("Daily"), which has 0 direct memos
+    // Select Daily, which has 0 direct memos
+    const daily = container.querySelector<HTMLButtonElement>('.main-folder-row-wrap[data-folder-name="Daily"] .main-folder-item')!
+    await act(async () => daily.click())
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(0)
 
     // Clicking the collapsed search icon button expands .main-search
@@ -1866,18 +1981,8 @@ describe('MainInterface', () => {
     })
     expect(container.querySelector('.memo-mention-popover.is-inline')).toBeNull()
 
-    // 3) Toolbar「引用文章」button
-    const toolbarBtn = container.querySelector<HTMLButtonElement>('[aria-label="引用文章"]')!
-    expect(toolbarBtn).toBeTruthy()
-    await act(async () => toolbarBtn.click())
-    const toolbarPopover = container.querySelector('.memo-mention-popover.is-toolbar')
-    expect(toolbarPopover).toBeTruthy()
-    const searchInput = toolbarPopover!.querySelector<HTMLInputElement>('[aria-label="搜索要引用的 Memo"]')!
-    await act(async () => typeInto(searchInput, '阅读'))
-    const option = toolbarPopover!.querySelector<HTMLButtonElement>('[role="option"]')!
-    expect(option.textContent).toContain('个人想法')
-    await act(async () => option.click())
-    expect(textarea.value).toContain('[个人想法](memo://two)')
+    // 3) Toolbar「引用文章」button is removed (inline [[ and @ remain active)
+    expect(container.querySelector('[aria-label="引用文章"]')).toBeNull()
 
     // 4) Switch to preview mode and click memo reference chip -> opens right-side quick preview drawer
     const modeBtn = container.querySelector<HTMLButtonElement>('.main-reading-mode-switch button')!
@@ -2149,5 +2254,165 @@ describe('MainInterface', () => {
       await Promise.resolve()
     })
     expect(container.querySelector('.main-toast')?.textContent).toContain('17px')
+  })
+
+  it('opens an existing memo side-by-side via Alt+click, edits both panes without overwriting saves, and swaps panes', async () => {
+    const updateSpy = vi.spyOn(settings, 'updateSavedMemo')
+    localStorage.setItem(
+      'memos_saved_list',
+      JSON.stringify([
+        {
+          id: 'memo-left',
+          path: '2026-11-30-110000-left.md',
+          body: '主文章\n左侧原始内容',
+          tags: [],
+          folder: 'Notes',
+          savedAt: '2026-11-30T11:00:00.000Z',
+        },
+        {
+          id: 'memo-right',
+          path: '2026-11-30-100000-right.md',
+          body: '对照文章\n右侧原始内容',
+          tags: [],
+          folder: 'Notes',
+          savedAt: '2026-11-30T10:00:00.000Z',
+        },
+      ]),
+    )
+    localStorage.setItem('memos_folder_sidebar_collapsed', 'false')
+
+    await act(async () => {
+      root.render(<MainInterface />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // Folder sidebar starts expanded
+    expect(container.querySelector('.main-folder-sidebar')).toBeTruthy()
+    expect(container.querySelector<HTMLInputElement>('.main-edit-title')?.value).toBe('主文章')
+
+    // Alt+click second memo row -> opens in right side pane and temporarily collapses folder sidebar
+    const rightRow = container.querySelector<HTMLButtonElement>('.main-memo-row[data-memo-path="2026-11-30-100000-right.md"]')!
+    await act(async () => {
+      rightRow.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }))
+    })
+    expect(container.querySelector('.memo-side-pane')).toBeTruthy()
+    expect(container.querySelector('.main-folder-sidebar')).toBeNull()
+    expect(container.querySelector('.memo-side-pane')?.textContent).toContain('对照文章')
+    expect(rightRow.querySelector('.main-memo-side-badge')?.textContent).toBe('右侧')
+    // Left main memo stays unchanged
+    expect(container.querySelector<HTMLInputElement>('.main-edit-title')?.value).toBe('主文章')
+
+    // Switch right side pane from preview to edit mode
+    const sideEditBtn = container.querySelector<HTMLButtonElement>('button[aria-label="切换右侧为编辑"]')!
+    await act(async () => sideEditBtn.click())
+
+    const leftBody = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    const rightBody = container.querySelector<HTMLTextAreaElement>('.memo-side-pane-textarea')!
+    const setTextareaValue = (el: HTMLTextAreaElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    // Edit left and right memos back-to-back without waiting -> both must persist independently
+    await act(async () => {
+      setTextareaValue(leftBody, '左侧更新内容')
+      setTextareaValue(rightBody, '右侧更新内容')
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+
+    expect(container.querySelector<HTMLInputElement>('.main-edit-title')?.value).toBe('主文章')
+    expect(container.querySelector<HTMLInputElement>('.memo-side-pane-title')?.value).toBe('对照文章')
+    const savedPaths = updateSpy.mock.calls.map(([path]) => path)
+    expect(savedPaths).toContain('2026-11-30-110000-left.md')
+    expect(savedPaths).toContain('2026-11-30-100000-right.md')
+
+    // Swap left and right panes
+    const swapBtn = container.querySelector<HTMLButtonElement>('button[aria-label="与左侧主栏互换文章"]')!
+    await act(async () => swapBtn.click())
+    expect(container.querySelector<HTMLInputElement>('.main-edit-title')?.value).toBe('对照文章')
+    expect(container.querySelector<HTMLInputElement>('.memo-side-pane-title')?.value).toBe('主文章')
+
+    // Closing side pane restores auto-collapsed folder sidebar
+    const closeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="关闭右侧分屏"]')!
+    await act(async () => closeBtn.click())
+    expect(container.querySelector('.memo-side-pane')).toBeNull()
+    expect(container.querySelector('.main-folder-sidebar')).toBeTruthy()
+  })
+
+  it('creates a new memo in the right side pane with Shift+Cmd+N, inserts main memo link, and stays mutually exclusive with single-doc split preview', async () => {
+    localStorage.setItem(
+      'memos_saved_list',
+      JSON.stringify([
+        {
+          id: 'memo-source',
+          path: '2026-11-30-120000-source.md',
+          body: '原始阅读文章\n第一段内容',
+          tags: [],
+          folder: 'Daily',
+          savedAt: '2026-11-30T12:00:00.000Z',
+        },
+      ]),
+    )
+
+    await act(async () => {
+      root.render(<MainInterface />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // Shift+Cmd+N creates a brand new memo directly in the side pane
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, shiftKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(container.querySelector('.memo-side-pane')).toBeTruthy()
+    expect(container.querySelector<HTMLInputElement>('.main-edit-title')?.value).toBe('原始阅读文章')
+    const sideTitle = container.querySelector<HTMLInputElement>('.memo-side-pane-title')!
+    expect(sideTitle.value).toBe('')
+
+    // Insert link to the left main article inside the right side pane
+    const insertRefBtn = container.querySelector<HTMLButtonElement>('button[aria-label="插入左侧文章引用"]')!
+    await act(async () => insertRefBtn.click())
+    const sideBody = container.querySelector<HTMLTextAreaElement>('.memo-side-pane-textarea')!
+    expect(sideBody.value).toContain('[原始阅读文章](memo://memo-source)')
+
+    // Entering zen mode keeps the side pane open and widens the zen container
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-interface.is-zen-mode')).toBeTruthy()
+    expect(container.querySelector('.main-reading-pane.has-side-pane')).toBeTruthy()
+    expect(container.querySelector('.memo-side-pane')).toBeTruthy()
+
+    // Opening the side-pane switcher and pressing Escape closes the picker first without exiting zen mode
+    const switcherBtn = container.querySelector<HTMLButtonElement>('button[aria-label="切换右侧文章"]')!
+    await act(async () => switcherBtn.click())
+    expect(container.querySelector('.memo-side-pane-picker')).toBeTruthy()
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(container.querySelector('.memo-side-pane-picker')).toBeNull()
+    expect(container.querySelector('.main-interface.is-zen-mode')).toBeTruthy()
+
+    // Exit zen mode
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.main-interface.is-zen-mode')).toBeNull()
+
+    // Switching main reading mode to single-doc split preview (Cmd+2) closes the side pane
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', metaKey: true, bubbles: true }))
+    })
+    expect(container.querySelector('.memo-side-pane')).toBeNull()
+    expect(container.querySelector('.main-reading-body.is-split')).toBeTruthy()
   })
 })

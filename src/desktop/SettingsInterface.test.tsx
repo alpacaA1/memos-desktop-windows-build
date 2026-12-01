@@ -355,4 +355,26 @@ describe('memo typography settings', () => {
     expect(container.textContent).not.toContain('/Applications/Memos Desktop.app')
     expect(container.textContent).not.toContain('更新目标')
   })
+
+  it('toggles typewriter mode in general reading settings and notifies listeners', async () => {
+    localStorage.removeItem('memos_typewriter_mode')
+    const events: boolean[] = []
+    const onChanged = (event: Event) => {
+      events.push((event as CustomEvent<boolean>).detail)
+    }
+    window.addEventListener('memos_typewriter_mode_changed', onChanged)
+    try {
+      const toggle = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="打字机模式"]')!
+      expect(toggle).toBeTruthy()
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+      await act(async () => toggle.click())
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      expect(localStorage.getItem('memos_typewriter_mode')).toBe('true')
+      expect(events).toEqual([true])
+      expect(mocks.message).toHaveBeenCalledWith('打字机模式：已开启')
+    } finally {
+      window.removeEventListener('memos_typewriter_mode_changed', onChanged)
+    }
+  })
 })

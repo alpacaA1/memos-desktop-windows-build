@@ -13,6 +13,7 @@ import {
   saveSettings,
 } from '../shared/settings'
 import { buildMemoExportFiles } from '../shared/memo-format'
+import { formatShortcut } from '../shared/platform'
 import { usesNativeRecordStore } from '../shared/storage-adapter'
 import { createLocalBackup, getLocalDataInventory, type LocalDataInventory } from '../shared/local-backup'
 import { BrandGlyph } from '../shared/BrandGlyph'
@@ -175,6 +176,13 @@ function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) 
 export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, initialSection = 'general' }: SettingsInterfaceProps) {
   const [settings, setSettings] = useState<ExtensionSettings>(getDefaultSettings)
   const [typography, setTypography] = useState<MemoTypographyPreferences>(getDefaultMemoTypographyPreferences)
+  const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('memos_typewriter_mode') === 'true'
+    } catch {
+      return false
+    }
+  })
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(() => localStorage.getItem('memos_always_on_top') !== 'false')
   const [autostartEnabled, setAutostartEnabled] = useState<boolean | null>(null)
   const [updatingAutostart, setUpdatingAutostart] = useState(false)
@@ -306,7 +314,32 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
     if (contentRef.current) contentRef.current.scrollTop = 0
   }, [activeSection])
 
+  useEffect(() => {
+    const syncTypewriterMode = (event: Event) => {
+      const customEvent = event as CustomEvent<boolean>
+      if (typeof customEvent.detail === 'boolean') {
+        setTypewriterMode(customEvent.detail)
+        return
+      }
+      try {
+        setTypewriterMode(localStorage.getItem('memos_typewriter_mode') === 'true')
+      } catch {}
+    }
+    window.addEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
+    return () => window.removeEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
+  }, [])
+
   const update = (patch: Partial<ExtensionSettings>) => setSettings((current) => ({ ...current, ...patch }))
+
+  const toggleTypewriterMode = () => {
+    const next = !typewriterMode
+    try {
+      localStorage.setItem('memos_typewriter_mode', String(next))
+    } catch {}
+    setTypewriterMode(next)
+    window.dispatchEvent(new CustomEvent('memos_typewriter_mode_changed', { detail: next }))
+    onMessage(next ? '打字机模式：已开启' : '打字机模式：已关闭')
+  }
 
   const toggleAlwaysOnTop = async () => {
     const next = !isAlwaysOnTop
@@ -694,6 +727,22 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
                 <button type="button" disabled={typography.fontFamily === 'system' && typography.fontSize === 17}
                   onClick={() => { void updateTypography({}, true) }}>恢复默认字体与字号</button>
               </div>
+            </div>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy">
+                <span>打字机模式</span>
+                <small>输入时保持光标在编辑区垂直居中（快捷键 {formatShortcut('⌘⌥T')}）</small>
+              </span>
+              <button
+                type="button"
+                className={`main-settings-switch ${typewriterMode ? 'is-on' : ''}`}
+                role="switch"
+                aria-label="打字机模式"
+                aria-checked={typewriterMode}
+                onClick={toggleTypewriterMode}
+              >
+                <span />
+              </button>
             </div>
           </div>
         </section>

@@ -75,6 +75,7 @@ import { MemoBacklinksSection } from './MemoBacklinksSection'
 import { MemoExportModal } from './MemoExportModal'
 import { computeTextareaPopoverCoords, MemoMentionPopover, type CaretPopoverCoords } from './MemoMentionPopover'
 import { MemoQuickPreviewDrawer } from './MemoQuickPreviewDrawer'
+import { MemoSidePane, type SidePaneMode } from './MemoSidePane'
 import {
   applyMemoMentionReplacement,
   buildMemoReferenceUri,
@@ -83,7 +84,6 @@ import {
   filterMentionCandidates,
   findMemoBacklinks,
   findMemoReferenceAtOffset,
-  formatMemoReferenceMarkdown,
   resolveMemoReference,
   type MemoMentionTrigger,
 } from '../shared/memo-references'
@@ -101,6 +101,8 @@ import { SyncStatus } from './SyncStatus'
 
 type Section = 'Memo' | 'Todo' | 'Plan'
 type Destination = Section | 'Return' | 'Records'
+const UNCATEGORIZED_FOLDER = Symbol('uncategorized folder')
+type MemoFolderFilter = string | typeof UNCATEGORIZED_FOLDER
 type MemoContextMenu = { path: string; x: number; y: number }
 type FolderContextMenu = { folder: string; x: number; y: number }
 type FolderDropMode = 'inside' | 'before' | 'after'
@@ -383,7 +385,13 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null)
   const [zenMode, setZenMode] = useState(false)
   const [showToolsMenu, setShowToolsMenu] = useState(false)
+  const [templateSubmenuOpen, setTemplateSubmenuOpen] = useState(false)
   const toolsMenuBtnRef = useRef<HTMLButtonElement>(null)
+  const toolsMenuRef = useRef<HTMLDivElement>(null)
+  const templateTriggerRef = useRef<HTMLButtonElement>(null)
+  const templateSubmenuRef = useRef<HTMLDivElement>(null)
+  const templateSubmenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusTemplateSubmenuOnOpenRef = useRef(false)
   const [selectingMemos, setSelectingMemos] = useState(false)
   const [selectedMemoPaths, setSelectedMemoPaths] = useState<Map<string, SavedMemoEntry>>(new Map())
   const lastSelectedMemoKeyRef = useRef<string | null>(null)
@@ -416,11 +424,11 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
   })
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve())
-  const pendingDisk = useRef<SavedMemoEntry | null>(null)
-  const diskTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const activeEditingRef = useRef<{ path: string; body: string; photoIds?: string[] } | null>(null)
+  const pendingDiskMap = useRef<Map<string, SavedMemoEntry>>(new Map())
+  const diskTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const activeEditingMap = useRef<Map<string, { body: string; photoIds?: string[] }>>(new Map())
   const isSavingRecordRef = useRef(false)
-  const nextRecordSaveRef = useRef<{ path: string; body: string; photoIds?: string[] } | null>(null)
+  const pendingRecordSaves = useRef<Map<string, { path: string; body: string; photoIds?: string[] }>>(new Map())
   const titleRef = useRef<HTMLInputElement>(null)
   const bodyTextareaRef = useRef<HTMLTextAreaElement>(null)
   const editorHighlightRef = useRef<HTMLDivElement>(null)
@@ -452,7 +460,8 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   })
   const [showShortcutsModal, setShowShortcutsModal] = useState(false)
   const [customFolders, setCustomFolders] = useState<string[]>([])
-  const [activeFolder, setActiveFolder] = useState<string>('__all__')
+  const [activeFolder, setActiveFolder] = useState<MemoFolderFilter>('__all__')
+  const activeFolderPath = typeof activeFolder === 'string' && activeFolder !== '__all__' ? activeFolder : undefined
   const [folderSidebarCollapsed, setFolderSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('memos_folder_sidebar_collapsed') === 'true'
@@ -488,16 +497,27 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const [dragOverFolder, setDragOverFolder] = useState<{ folder: string; mode: FolderDropMode } | null>(null)
   const [dragOverRoot, setDragOverRoot] = useState(false)
   const readingMainRef = useRef<HTMLDivElement>(null)
-  const mentionToolbarBtnRef = useRef<HTMLButtonElement>(null)
   const dismissedMentionRef = useRef<{ path: string; triggerStart: number } | null>(null)
   const [inlineMention, setInlineMention] = useState<MemoMentionTrigger | null>(null)
   const [inlineMentionCoords, setInlineMentionCoords] = useState<CaretPopoverCoords | null>(null)
   const [inlineMentionActiveIndex, setInlineMentionActiveIndex] = useState(0)
-  const [toolbarMentionOpen, setToolbarMentionOpen] = useState(false)
-  const [toolbarMentionQuery, setToolbarMentionQuery] = useState('')
-  const [toolbarMentionActiveIndex, setToolbarMentionActiveIndex] = useState(0)
   const [previewRefStack, setPreviewRefStack] = useState<Array<{ href: string; label: string }>>([])
   const [previewBacklinksExpanded, setPreviewBacklinksExpanded] = useState(true)
+  const [sidePaneOpen, setSidePaneOpen] = useState(false)
+  const [sidePanePath, setSidePanePath] = useState<string | null>(null)
+  const [sidePaneMode, setSidePaneMode] = useState<SidePaneMode>('preview')
+  const [sidePanePickerOpen, setSidePanePickerOpen] = useState(false)
+  const [sidePaneFocusTitleToken, setSidePaneFocusTitleToken] = useState(0)
+  const [sidePaneWidth, setSidePaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('memos_side_pane_width'))
+      return Number.isFinite(saved) && saved >= 300 && saved <= 720 ? saved : 430
+    } catch {
+      return 430
+    }
+  })
+  const stopSidePaneResize = useRef<(() => void) | null>(null)
+  const autoCollapsedFolderForSidePaneRef = useRef(false)
   const [editBacklinksExpanded, setEditBacklinksExpanded] = useState(false)
 
   const updateCollapsedFolders = (updater: (prev: string[]) => string[]) => {
@@ -522,6 +542,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   }
 
   const toggleFolderSidebar = () => {
+    autoCollapsedFolderForSidePaneRef.current = false
     setFolderSidebarCollapsed((prev) => {
       const next = !prev
       try {
@@ -537,10 +558,26 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       try {
         localStorage.setItem('memos_typewriter_mode', String(next))
       } catch {}
+      window.dispatchEvent(new CustomEvent('memos_typewriter_mode_changed', { detail: next }))
       flash(next ? '打字机模式：已开启（光标始终居中）' : '打字机模式：已关闭')
       return next
     })
   }
+
+  useEffect(() => {
+    const syncTypewriterMode = (event: Event) => {
+      const customEvent = event as CustomEvent<boolean>
+      if (typeof customEvent.detail === 'boolean') {
+        setTypewriterMode(customEvent.detail)
+        return
+      }
+      try {
+        setTypewriterMode(localStorage.getItem('memos_typewriter_mode') === 'true')
+      } catch {}
+    }
+    window.addEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
+    return () => window.removeEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
+  }, [])
 
   const isWindows = isWindowsDesktop()
   const kbd = (mac: string) => formatShortcut(mac, isWindows)
@@ -657,7 +694,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }).catch(() => flash('制作副本失败'))
   }
 
-  useEffect(() => () => stopSidebarResize.current?.(), [])
+  useEffect(() => () => {
+    stopSidebarResize.current?.()
+    stopSidePaneResize.current?.()
+  }, [])
 
   useEffect(() => {
     setSelectedCharCount(0)
@@ -666,51 +706,96 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     titleRef.current?.focus()
   }, [selectedPath])
 
-  const scheduleRecordSave = (path: string, body: string, photoIds?: string[]) => {
-    if (isSavingRecordRef.current) {
-      nextRecordSaveRef.current = { path, body, ...(photoIds !== undefined ? { photoIds } : {}) }
+  const drainNextRecordSave = () => {
+    const nextEntry = pendingRecordSaves.current.entries().next()
+    if (nextEntry.done) {
+      isSavingRecordRef.current = false
       return
     }
-
+    const [targetPath, payload] = nextEntry.value
+    pendingRecordSaves.current.delete(targetPath)
     isSavingRecordRef.current = true
     saveQueue.current = saveQueue.current.then(async () => {
       try {
-        await updateSavedMemo(path, photoIds !== undefined ? { body, photoIds } : { body })
+        await updateSavedMemo(
+          payload.path,
+          payload.photoIds !== undefined ? { body: payload.body, photoIds: payload.photoIds } : { body: payload.body },
+        )
+      } catch {
+        flash('自动保存失败')
       } finally {
-        isSavingRecordRef.current = false
-        const next = nextRecordSaveRef.current
-        if (next) {
-          nextRecordSaveRef.current = null
-          scheduleRecordSave(next.path, next.body, next.photoIds)
-        } else if (activeEditingRef.current?.path === path && activeEditingRef.current?.body === body) {
-          activeEditingRef.current = null
+        const active = activeEditingMap.current.get(targetPath)
+        if (active && active.body === payload.body && !pendingRecordSaves.current.has(targetPath)) {
+          activeEditingMap.current.delete(targetPath)
         }
+        drainNextRecordSave()
       }
-    }).catch(() => {
-      isSavingRecordRef.current = false
-      flash('自动保存失败')
     })
   }
 
-  const flushMarkdown = () => {
-    if (diskTimer.current) clearTimeout(diskTimer.current)
-    diskTimer.current = null
-    if (nextRecordSaveRef.current) {
-      const next = nextRecordSaveRef.current
-      nextRecordSaveRef.current = null
-      scheduleRecordSave(next.path, next.body, next.photoIds)
+  const scheduleRecordSave = (path: string, body: string, photoIds?: string[]) => {
+    pendingRecordSaves.current.set(path, { path, body, ...(photoIds !== undefined ? { photoIds } : {}) })
+    if (!isSavingRecordRef.current) {
+      drainNextRecordSave()
     }
-    const memo = pendingDisk.current
-    pendingDisk.current = null
-    if (!memo) return
+  }
+
+  const clearPendingSaveForPath = (path: string) => {
+    const timer = diskTimers.current.get(path)
+    if (timer) {
+      clearTimeout(timer)
+      diskTimers.current.delete(path)
+    }
+    pendingDiskMap.current.delete(path)
+    pendingRecordSaves.current.delete(path)
+    activeEditingMap.current.delete(path)
+  }
+
+  const flushMarkdown = (targetPath?: string) => {
+    if (targetPath) {
+      const timer = diskTimers.current.get(targetPath)
+      if (timer) {
+        clearTimeout(timer)
+        diskTimers.current.delete(targetPath)
+      }
+      if (pendingRecordSaves.current.has(targetPath) && !isSavingRecordRef.current) {
+        drainNextRecordSave()
+      }
+      const memo = pendingDiskMap.current.get(targetPath)
+      pendingDiskMap.current.delete(targetPath)
+      if (!memo) return
+      saveQueue.current = saveQueue.current.then(async () => {
+        const settings = await getSettings()
+        await invoke('save_local_memo', {
+          dir: settings.localMemosDir,
+          filename: memo.path,
+          content: formatMemo(memo, new Date(memo.savedAt)),
+          record: memo,
+        })
+      }).catch(() => flash('本地 Markdown 写入失败，请检查保存目录'))
+      return
+    }
+
+    for (const timer of diskTimers.current.values()) {
+      clearTimeout(timer)
+    }
+    diskTimers.current.clear()
+    if (pendingRecordSaves.current.size > 0 && !isSavingRecordRef.current) {
+      drainNextRecordSave()
+    }
+    const memosToWrite = [...pendingDiskMap.current.values()]
+    pendingDiskMap.current.clear()
+    if (!memosToWrite.length) return
     saveQueue.current = saveQueue.current.then(async () => {
       const settings = await getSettings()
-      await invoke('save_local_memo', {
-        dir: settings.localMemosDir,
-        filename: memo.path,
-        content: formatMemo(memo, new Date(memo.savedAt)),
-        record: memo,
-      })
+      for (const memo of memosToWrite) {
+        await invoke('save_local_memo', {
+          dir: settings.localMemosDir,
+          filename: memo.path,
+          content: formatMemo(memo, new Date(memo.savedAt)),
+          record: memo,
+        })
+      }
     }).catch(() => flash('本地 Markdown 写入失败，请检查保存目录'))
   }
 
@@ -722,16 +807,17 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       try {
         const [entries, pending, allConflicts] = await Promise.all([getSavedMemos(), getMemoConflicts(), getRecordConflicts()])
         if (active) {
-          const merged = activeEditingRef.current
-            ? entries.map((entry) => entry.path === activeEditingRef.current!.path
-              ? {
-                  ...entry,
-                  body: activeEditingRef.current!.body,
-                  ...(activeEditingRef.current!.photoIds !== undefined
-                    ? { photoIds: activeEditingRef.current!.photoIds }
-                    : {}),
-                }
-              : entry)
+          const merged = activeEditingMap.current.size > 0
+            ? entries.map((entry) => {
+                const editing = activeEditingMap.current.get(entry.path)
+                return editing
+                  ? {
+                      ...entry,
+                      body: editing.body,
+                      ...(editing.photoIds !== undefined ? { photoIds: editing.photoIds } : {}),
+                    }
+                  : entry
+              })
             : entries
           setMemos(merged)
           setConflicts(pending)
@@ -887,17 +973,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
   }, [allFolders, collapsedFolderSet])
 
-  const initializedDefaultFolderRef = useRef(false)
-  useEffect(() => {
-    if (!initializedDefaultFolderRef.current && allFoldersInTreeOrder.length > 0) {
-      initializedDefaultFolderRef.current = true
-      setActiveFolder((prev) => (prev === '__all__' ? allFoldersInTreeOrder[0] : prev))
-    }
-  }, [allFoldersInTreeOrder])
-
   const folderCounts = useMemo(() => {
     const byFolder = new Map<string, number>()
     const subtreeByFolder = new Map<string, number>()
+    let uncategorized = 0
     for (const memo of memos) {
       const folder = memo.folder ? normalizeMemoFolderName(memo.folder) : ''
       if (folder) {
@@ -906,14 +985,31 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
         for (const ancestor of getMemoFolderAncestors(folder)) {
           subtreeByFolder.set(ancestor, (subtreeByFolder.get(ancestor) || 0) + 1)
         }
+      } else {
+        uncategorized += 1
       }
     }
     return {
       all: memos.length,
+      uncategorized,
       byFolder,
       subtreeByFolder,
     }
   }, [memos])
+
+  useEffect(() => {
+    if (activeFolder === UNCATEGORIZED_FOLDER && folderCounts.uncategorized === 0 && !memoBatchBusy) {
+      setActiveFolder('__all__')
+    }
+  }, [activeFolder, folderCounts.uncategorized, memoBatchBusy])
+
+  const selectFolderFilter = (filter: MemoFolderFilter) => {
+    flushMarkdown()
+    if (query) setQuery('')
+    setSearchExpanded(false)
+    setActiveFolder(filter)
+    setSelectedPath(null)
+  }
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
@@ -923,8 +1019,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
           .some((value) => value?.toLocaleLowerCase().includes(needle))
       }
       const memoFolder = memo.folder ? normalizeMemoFolderName(memo.folder) : ''
-      if (activeFolder !== '__all__' && memoFolder !== activeFolder) return false
-      return true
+      return activeFolder === '__all__' || memoFolder === (activeFolderPath ?? '')
     }).sort((a, b) => {
       const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
       if (pinDiff !== 0) return pinDiff
@@ -940,8 +1035,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       }
       return a.savedAt.localeCompare(b.savedAt) * dir
     })
-  }, [memos, activeFolder, query, sortPref])
+  }, [memos, activeFolder, activeFolderPath, query, sortPref])
   const selected = filtered.find((memo) => memo.path === selectedPath) || memos.find((memo) => memo.path === selectedPath) || filtered[0] || null
+  const needsFirstFolder = activeFolder === '__all__' && allFolders.length === 0
+  const resolveNewMemoFolder = () => activeFolder === '__all__' ? selected?.folder || allFolders[0] : activeFolderPath
 
   const memoStats = useMemo(() => {
     if (!selected?.body) return { characters: 0, chineseChars: 0, englishWords: 0, paragraphs: 0, readingTimeMinutes: 0 }
@@ -1007,16 +1104,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       : []),
     [inlineMention, selected, memos, conflictedMemoPaths],
   )
-  const toolbarMentionCandidates = useMemo(
-    () => (toolbarMentionOpen && selected
-      ? filterMentionCandidates(memos, toolbarMentionQuery, {
-          excludeMemo: selected,
-          excludePaths: conflictedMemoPaths,
-          limit: 24,
-        })
-      : []),
-    [toolbarMentionOpen, toolbarMentionQuery, selected, memos, conflictedMemoPaths],
-  )
   const activePreviewRef = previewRefStack.length > 0 ? previewRefStack[previewRefStack.length - 1] : null
   const activePreviewMemo = useMemo(
     () => (activePreviewRef ? resolveMemoReference(activePreviewRef.href, memos) ?? null : null),
@@ -1028,14 +1115,8 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   }, [inlineMention?.query, inlineMention?.triggerStart])
 
   useEffect(() => {
-    setToolbarMentionActiveIndex(0)
-  }, [toolbarMentionQuery, toolbarMentionOpen])
-
-  useEffect(() => {
     setInlineMention(null)
     setInlineMentionCoords(null)
-    setToolbarMentionOpen(false)
-    setToolbarMentionQuery('')
     dismissedMentionRef.current = null
     setEditBacklinksExpanded(false)
   }, [selected?.path])
@@ -1051,10 +1132,177 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     if (section !== 'Memo' || showSettings || showReturn || recordTool) {
       setInlineMention(null)
       setInlineMentionCoords(null)
-      setToolbarMentionOpen(false)
       setPreviewRefStack([])
+      setSidePanePickerOpen(false)
     }
   }, [section, showSettings, showReturn, recordTool])
+
+  const sidePaneMemo = useMemo(
+    () => (sidePanePath ? memos.find((memo) => memo.path === sidePanePath) || null : null),
+    [memos, sidePanePath],
+  )
+  const sidePaneConflict = sidePaneMemo ? conflictFor(sidePaneMemo) : undefined
+
+  useEffect(() => {
+    if (sidePanePath && !memos.some((memo) => memo.path === sidePanePath)) {
+      setSidePanePath(null)
+    }
+  }, [memos, sidePanePath])
+
+  const clampSidePaneWidth = (next: number) => {
+    const containerWidth = readingMainRef.current?.clientWidth || 920
+    const maxWidth = Math.min(720, Math.max(320, Math.floor(containerWidth - 300)))
+    return Math.max(300, Math.min(maxWidth, Math.round(next)))
+  }
+
+  const persistSidePaneWidth = (next: number) => {
+    const clamped = clampSidePaneWidth(next)
+    setSidePaneWidth(clamped)
+    try {
+      localStorage.setItem('memos_side_pane_width', String(clamped))
+    } catch {}
+  }
+
+  const startSidePaneResize = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    stopSidePaneResize.current?.()
+    const startX = event.clientX
+    const startWidth = sidePaneWidth
+    const onMove = (moveEvent: MouseEvent) => {
+      persistSidePaneWidth(startWidth + (startX - moveEvent.clientX))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      stopSidePaneResize.current = null
+    }
+    document.body.style.cursor = 'col-resize'
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    stopSidePaneResize.current = onUp
+  }
+
+  const resizeSidePaneWithKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      persistSidePaneWidth(sidePaneWidth + 24)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      persistSidePaneWidth(sidePaneWidth - 24)
+    }
+  }
+
+  const prepareOpenSidePane = () => {
+    if (selected && selectedPath !== selected.path) {
+      setSelectedPath(selected.path)
+    }
+    setPreviewRefStack([])
+    setShowToolsMenu(false)
+    if (readingMode === 'split') {
+      captureScrollRatio()
+      setReadingMode('edit')
+    }
+    if (!sidePaneOpen && !folderSidebarCollapsed) {
+      autoCollapsedFolderForSidePaneRef.current = true
+      setFolderSidebarCollapsed(true)
+    }
+    setSidePaneOpen(true)
+  }
+
+  const closeSidePane = () => {
+    flushMarkdown(sidePanePath || undefined)
+    setSidePanePickerOpen(false)
+    setSidePaneOpen(false)
+    setSidePanePath(null)
+    if (autoCollapsedFolderForSidePaneRef.current) {
+      autoCollapsedFolderForSidePaneRef.current = false
+      setFolderSidebarCollapsed(false)
+    }
+  }
+
+  const openMemoInSidePane = (memo: SavedMemoEntry, mode: SidePaneMode = 'preview') => {
+    if (memoBatchBusyRef.current) return
+    if (selected && memo.path === selected.path) {
+      flash('当前文章已在左侧主栏打开')
+      return
+    }
+    flushMarkdown()
+    prepareOpenSidePane()
+    setSidePanePath(memo.path)
+    setSidePaneMode(conflictFor(memo) ? 'preview' : mode)
+    setSidePanePickerOpen(false)
+  }
+
+  const createMemoInSidePane = () => {
+    if (memoBatchBusyRef.current) return
+    flushMarkdown()
+    prepareOpenSidePane()
+    const now = new Date()
+    const path = generateMemoFilename(now).replace(/\.md$/, `-${Math.random().toString(36).slice(2, 8)}.md`)
+    const assignedFolder = resolveNewMemoFolder()
+    const entry: SavedMemoEntry = {
+      id: path,
+      path,
+      body: '',
+      tags: [],
+      ...(assignedFolder ? { folder: assignedFolder } : {}),
+      savedAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    }
+    setMemos((entries) => [entry, ...entries])
+    setSidePanePath(path)
+    setSidePaneMode('edit')
+    setSidePanePickerOpen(false)
+    setSidePaneFocusTitleToken((n) => n + 1)
+    saveQueue.current = saveQueue.current.then(async () => {
+      await addSavedMemo(entry)
+      const settings = await getSettings()
+      await invoke('save_local_memo', {
+        dir: settings.localMemosDir,
+        filename: path,
+        content: formatMemo(entry, now),
+        record: entry,
+      })
+    }).catch(() => flash('右侧新建保存失败'))
+  }
+
+  const ensureFolderIncludesMemo = (memo: SavedMemoEntry) => {
+    if (activeFolder === '__all__') return
+    const folder = memo.folder ? normalizeMemoFolderName(memo.folder) : ''
+    const inCurrentFolder = activeFolderPath
+      ? folder === activeFolderPath || folder.startsWith(`${activeFolderPath}/`)
+      : !folder
+    if (!inCurrentFolder) setActiveFolder('__all__')
+  }
+
+  const swapMainAndSidePane = () => {
+    if (memoBatchBusyRef.current || !selected || !sidePaneMemo) return
+    flushMarkdown()
+    const prevMainPath = selected.path
+    const prevSideMemo = sidePaneMemo
+    ensureFolderIncludesMemo(prevSideMemo)
+    setSelectedPath(prevSideMemo.path)
+    setSidePanePath(prevMainPath)
+    setSidePanePickerOpen(false)
+  }
+
+  const openSidePaneMemoInMain = (memo: SavedMemoEntry) => {
+    if (memoBatchBusyRef.current) return
+    flushMarkdown()
+    closeSidePane()
+    ensureFolderIncludesMemo(memo)
+    setSelectedPath(memo.path)
+  }
+
+  const openMemoLinkInSidePane = (href: string, label: string) => {
+    const found = resolveMemoReference(href, memos)
+    if (!found) {
+      flash(`找不到文章「${label || '目标文章'}」`)
+      return
+    }
+    openMemoInSidePane(found, 'preview')
+  }
 
   const resolveMemoLinkForPreview = (href: string): MemoLinkResolution | null => {
     const found = resolveMemoReference(href, memos)
@@ -1081,13 +1329,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const openMemoFromReference = (memo: SavedMemoEntry) => {
     if (memoBatchBusyRef.current) return
     setPreviewRefStack([])
-    if (activeFolder !== '__all__') {
-      const folder = memo.folder || ''
-      const inCurrentFolder = activeFolder === '__unfiled__'
-        ? !folder
-        : folder === activeFolder || folder.startsWith(`${activeFolder}/`)
-      if (!inCurrentFolder) setActiveFolder('__all__')
+    if (sidePanePath === memo.path) {
+      closeSidePane()
     }
+    ensureFolderIncludesMemo(memo)
     setSelectedPath(memo.path)
   }
 
@@ -1155,36 +1400,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     })
   }
 
-  const handleSelectToolbarMention = (targetMemo: SavedMemoEntry) => {
-    if (!selected || conflictFor(selected) || memoBatchBusy) return
-    const detail = memoDetail(selected.body)
-    const insertion = formatMemoReferenceMarkdown(targetMemo)
-    const savedSel = lastBodySelectionRef.current?.path === selected.path ? lastBodySelectionRef.current : null
-    const start = savedSel ? Math.min(savedSel.start, detail.length) : detail.length
-    const end = savedSel ? Math.min(Math.max(start, savedSel.end), detail.length) : detail.length
-    const nextDetail = `${detail.slice(0, start)}${insertion}${detail.slice(end)}`
-    const nextCursor = start + insertion.length
-    const nextBody = editMemoDetail(selected.body, nextDetail)
-    setToolbarMentionOpen(false)
-    setToolbarMentionQuery('')
-    lastBodySelectionRef.current = { path: selected.path, start: nextCursor, end: nextCursor }
-    editMemo(selected, nextBody, false)
-    if (readingMode === 'preview') {
-      flash(`已引用「${extractMemoTitle(targetMemo.body)}」`)
-    } else {
-      window.requestAnimationFrame(() => {
-        const el = bodyTextareaRef.current
-        if (!el) return
-        el.focus()
-        el.setSelectionRange(nextCursor, nextCursor)
-        scrollTextareaCaretIntoView(el, {
-          baseBottomPadding: 24,
-          syncElements: [editorHighlightRef.current],
-        })
-        handleBodySelection(el)
-      })
-    }
-  }
   const allFilteredSelected = selectableFiltered.length > 0
     && selectableFiltered.every((memo) => selectedMemoPaths.has(memoSelectKey(memo)))
   const batchFolderOptions = useMemo(() => {
@@ -1193,26 +1408,26 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       const label = depth > 0 ? `${folder.split('/').join(' / ')}` : folder
       return { value: folder, label }
     })
-    return [...options, { value: '__unfiled__', label: '移出文件夹（仅保留在全部）' }]
+    return [...options, { value: '__unfiled__', label: '移至未分类' }]
   }, [allFoldersInTreeOrder])
 
-  const resolveDefaultBatchMoveFolder = (currentActiveFolder: string) => {
-    const preferredChild = currentActiveFolder !== '__all__' ? folderChildrenMap.get(currentActiveFolder)?.[0] : undefined
-    const preferredOther = allFoldersInTreeOrder.find((folder) => folder !== currentActiveFolder)
+  const resolveDefaultBatchMoveFolder = () => {
+    const preferredChild = activeFolderPath ? folderChildrenMap.get(activeFolderPath)?.[0] : undefined
+    const preferredOther = allFoldersInTreeOrder.find((folder) => folder !== activeFolderPath)
     return preferredChild || preferredOther || allFoldersInTreeOrder[0] || '__unfiled__'
   }
 
   useEffect(() => {
-    setBatchMoveFolder(resolveDefaultBatchMoveFolder(activeFolder))
+    setBatchMoveFolder(resolveDefaultBatchMoveFolder())
   }, [activeFolder])
 
   useEffect(() => {
-    const fallback = resolveDefaultBatchMoveFolder(activeFolder)
+    const fallback = resolveDefaultBatchMoveFolder()
     setBatchMoveFolder((current) => {
       if (
         current
         && current !== '__unfiled__'
-        && current !== activeFolder
+        && current !== activeFolderPath
         && batchFolderOptions.some((option) => option.value === current)
       ) {
         return current
@@ -1243,7 +1458,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     setMemoContextMenu(null)
     const valid = initialMemos.filter((memo) => !conflictFor(memo))
     setSelectingMemos(true)
-    setBatchMoveFolder(resolveDefaultBatchMoveFolder(activeFolder))
+    setBatchMoveFolder(resolveDefaultBatchMoveFolder())
     setSelectedMemoPaths(new Map(valid.map((memo) => [memoSelectKey(memo), memo])))
     lastSelectedMemoKeyRef.current = valid.length ? memoSelectKey(valid[valid.length - 1]) : null
   }
@@ -1306,7 +1521,15 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       }
       return
     }
+    if (event.altKey && !memoBatchBusyRef.current) {
+      event.preventDefault()
+      openMemoInSidePane(memo, 'preview')
+      return
+    }
     flushMarkdown()
+    if (sidePaneOpen && sidePanePath === memo.path) {
+      closeSidePane()
+    }
     setSelectedPath(memo.path)
   }
 
@@ -1352,7 +1575,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     const latest = await getSavedMemos()
     setMemos(latest)
     const movedKeys = new Set(entries.map((memo) => memoSelectKey(memo)))
-    const leavesCurrentFolder = activeFolder !== '__all__' && activeFolder !== (normalized || '')
+    const leavesCurrentFolder = activeFolder !== '__all__' && activeFolderPath !== normalized
     setSelectedMemoPaths((current) => {
       if (!current.size) return current
       const next = new Map(current)
@@ -1395,6 +1618,10 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const deleteSelectedMemos = () => runMemoBatch(async () => {
     const removed = await deleteMemosBatch([...selectedMemoPaths.values()])
     const removedPaths = new Set(removed.map((memo) => memo.path))
+    for (const path of removedPaths) clearPendingSaveForPath(path)
+    if (sidePanePath && removedPaths.has(sidePanePath)) {
+      setSidePanePath(null)
+    }
     setMarkdownRetries((current) => current.filter((memo) => !removedPaths.has(memo.path)))
     let fileCleanupFailures = 0
     if (usesNativeRecordStore()) {
@@ -1463,6 +1690,9 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
 
   const switchReadingMode = (nextMode: MemoReadingMode) => {
     if (nextMode === readingMode) return
+    if (nextMode === 'split' && sidePaneOpen) {
+      closeSidePane()
+    }
     captureScrollRatio()
     setReadingMode(nextMode)
   }
@@ -1586,32 +1816,74 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   useEffect(() => {
     if (!zenMode) return
     const onZenKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !inlineMention && !toolbarMentionOpen && previewRefStack.length === 0) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !inlineMention && !sidePanePickerOpen && previewRefStack.length === 0) {
         e.preventDefault()
         setZenMode(false)
       }
     }
     window.addEventListener('keydown', onZenKey)
     return () => window.removeEventListener('keydown', onZenKey)
-  }, [zenMode, inlineMention, toolbarMentionOpen, previewRefStack.length])
+  }, [zenMode, inlineMention, sidePanePickerOpen, previewRefStack.length])
+
+  const cancelTemplateSubmenuClose = () => {
+    if (templateSubmenuCloseTimerRef.current !== null) {
+      clearTimeout(templateSubmenuCloseTimerRef.current)
+      templateSubmenuCloseTimerRef.current = null
+    }
+  }
+
+  const scheduleTemplateSubmenuClose = () => {
+    cancelTemplateSubmenuClose()
+    templateSubmenuCloseTimerRef.current = setTimeout(() => {
+      templateSubmenuCloseTimerRef.current = null
+      setTemplateSubmenuOpen(false)
+    }, 140)
+  }
 
   useEffect(() => {
-    if (!showToolsMenu) return
+    if (!showToolsMenu) {
+      setTemplateSubmenuOpen(false)
+      cancelTemplateSubmenuClose()
+      return
+    }
     const closeToolsMenu = (e: MouseEvent | KeyboardEvent) => {
       if (e instanceof KeyboardEvent && e.key === 'Escape') {
+        if (templateSubmenuOpen && templateSubmenuRef.current?.contains(document.activeElement)) {
+          e.preventDefault()
+          setTemplateSubmenuOpen(false)
+          templateTriggerRef.current?.focus()
+          return
+        }
         setShowToolsMenu(false)
+        setTemplateSubmenuOpen(false)
         toolsMenuBtnRef.current?.focus()
       } else if (e instanceof MouseEvent && !(e.target as HTMLElement)?.closest('.main-tools-menu-wrap')) {
         setShowToolsMenu(false)
+        setTemplateSubmenuOpen(false)
       }
     }
     document.addEventListener('pointerdown', closeToolsMenu)
     document.addEventListener('keydown', closeToolsMenu)
     return () => {
+      cancelTemplateSubmenuClose()
       document.removeEventListener('pointerdown', closeToolsMenu)
       document.removeEventListener('keydown', closeToolsMenu)
     }
-  }, [showToolsMenu])
+  }, [showToolsMenu, templateSubmenuOpen])
+
+  useEffect(() => {
+    if (!templateSubmenuOpen) {
+      focusTemplateSubmenuOnOpenRef.current = false
+      return
+    }
+    if (!focusTemplateSubmenuOnOpenRef.current) return
+    focusTemplateSubmenuOnOpenRef.current = false
+    const frame = window.requestAnimationFrame(() => {
+      const firstItem = templateSubmenuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')
+      firstItem?.focus()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [templateSubmenuOpen])
 
   const cancelMoveSubmenuClose = () => {
     if (moveSubmenuCloseTimerRef.current !== null) {
@@ -1749,6 +2021,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     body: string,
     isUndoOrReplace = false,
     nextPhotoIds?: string[],
+    options?: { selectInMain?: boolean },
   ) => {
     if (conflictFor(memo)) return
     if (!isUndoOrReplace && body !== memo.body) {
@@ -1761,14 +2034,16 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       ...(resolvedPhotoIds?.length ? { photoIds: resolvedPhotoIds } : {}),
       updatedAt: new Date().toISOString(),
     }
-    activeEditingRef.current = { path: memo.path, body, photoIds: resolvedPhotoIds }
-    setSelectedPath(memo.path)
+    activeEditingMap.current.set(memo.path, { body, photoIds: resolvedPhotoIds })
+    if (options?.selectInMain !== false) {
+      setSelectedPath(memo.path)
+    }
     setMemos((entries) => entries.map((entry) => entry.path === memo.path ? updated : entry))
     scheduleRecordSave(memo.path, body, resolvedPhotoIds)
-    if (pendingDisk.current?.path && pendingDisk.current.path !== memo.path) flushMarkdown()
-    pendingDisk.current = updated
-    if (diskTimer.current) clearTimeout(diskTimer.current)
-    diskTimer.current = setTimeout(flushMarkdown, 500)
+    pendingDiskMap.current.set(memo.path, updated)
+    const prevTimer = diskTimers.current.get(memo.path)
+    if (prevTimer) clearTimeout(prevTimer)
+    diskTimers.current.set(memo.path, setTimeout(() => flushMarkdown(memo.path), 500))
   }
 
   const insertMemoImages = async (memo: SavedMemoEntry, files: File[]) => {
@@ -2073,7 +2348,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       const newParent = getMemoFolderParent(cleanNew)
       if (newParent) expandFolderPath(newParent)
       setActiveFolder((current) => (
-        current !== '__all__' && isMemoFolderSameOrDescendant(current, cleanOld)
+        typeof current === 'string' && current !== '__all__' && isMemoFolderSameOrDescendant(current, cleanOld)
           ? replaceMemoFolderPrefix(current, cleanOld, cleanNew)
           : current
       ))
@@ -2243,7 +2518,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       }
       setMemos(await getSavedMemos())
       updateCollapsedFolders((prev) => prev.filter((item) => !isMemoFolderSameOrDescendant(item, folderName)))
-      if (activeFolder !== '__all__' && isMemoFolderSameOrDescendant(activeFolder, folderName)) {
+      if (activeFolderPath && isMemoFolderSameOrDescendant(activeFolderPath, folderName)) {
         setActiveFolder(getMemoFolderParent(folderName) || '__all__')
         setSelectedPath(null)
       }
@@ -2254,30 +2529,27 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   }
 
   const createMemo = () => {
-    if (activeFolder === '__all__') {
+    if (memoBatchBusyRef.current) return
+    if (needsFirstFolder) {
       setFolderSidebarCollapsed(false)
-      if (!allFolders.length) {
-        setCreatingFolderParent(null)
-        setCreatingFolder(true)
-        setNewFolderName('')
-        window.requestAnimationFrame(() => newFolderInputRef.current?.focus())
-        flash('请先新建并选择一个文件夹')
-      } else {
-        flash('请先在左侧选择一个文件夹后再新增')
-      }
+      setCreatingFolderParent(null)
+      setCreatingFolder(true)
+      setNewFolderName('')
+      window.requestAnimationFrame(() => newFolderInputRef.current?.focus())
+      flash('请先新建并选择一个文件夹')
       return
     }
     flushMarkdown()
     if (readingMode === 'preview') setReadingMode('edit')
     const now = new Date()
     const path = generateMemoFilename(now).replace(/\.md$/, `-${Math.random().toString(36).slice(2, 8)}.md`)
-    const assignedFolder = activeFolder
+    const assignedFolder = resolveNewMemoFolder()
     const entry: SavedMemoEntry = {
       id: path,
       path,
       body: '',
       tags: [],
-      folder: assignedFolder,
+      ...(assignedFolder ? { folder: assignedFolder } : {}),
       savedAt: now.toISOString(),
     }
     setQuery('')
@@ -2299,7 +2571,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const handleImportUrl = async (customUrl?: string) => {
     const targetUrl = (customUrl ?? importUrlValue).trim()
     if (!targetUrl || importingUrlBusy || memoBatchBusyRef.current) return
-    if (activeFolder === '__all__') {
+    if (!activeFolderPath) {
       setFolderSidebarCollapsed(false)
       flash('请先在左侧选择一个文件夹后再导入')
       return
@@ -2345,7 +2617,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       finalMarkdown = finalMarkdown.replace(/[\u200B-\u200D\uFEFF]/g, '')
       const now = new Date()
       const path = generateMemoFilename(now).replace(/\.md$/, `-${Math.random().toString(36).slice(2, 8)}.md`)
-      const assignedFolder = activeFolder !== '__all__' ? activeFolder : undefined
       const body = `${cleanTitle}\n${finalMarkdown}`
       const entry: SavedMemoEntry = {
         id: path,
@@ -2354,7 +2625,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
         tags: [],
         sourceUrl: payload.sourceUrl || targetUrl,
         sourceTitle: cleanTitle,
-        ...(assignedFolder ? { folder: assignedFolder } : {}),
+        folder: activeFolderPath,
         ...(savedPhotoIds.length ? { photoIds: savedPhotoIds } : {}),
         savedAt: now.toISOString(),
       }
@@ -2384,12 +2655,14 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     if (deletingMemoPath) return
     setDeletingMemoPath(path)
     try {
+      clearPendingSaveForPath(path)
       flushMarkdown()
       await saveQueue.current
       const settings = await getSettings()
       await deleteMemoWithLocalFile(path, settings.localMemosDir)
       setMemos((entries) => entries.filter((memo) => memo.path !== path))
       setSelectedPath((current) => current === path ? null : current)
+      setSidePanePath((current) => current === path ? null : current)
       setConfirmingDeletePath(null)
       flash('Memo 已删除')
     } catch {
@@ -2464,6 +2737,12 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
         if (event.key === '/' || event.key === '?') {
           event.preventDefault()
           setShowShortcutsModal((prev) => !prev)
+          return
+        }
+
+        if (event.shiftKey && !event.altKey && key === 'n') {
+          event.preventDefault()
+          createMemoInSidePane()
           return
         }
 
@@ -2550,7 +2829,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
     window.addEventListener('keydown', onMemoShortcuts)
     return () => window.removeEventListener('keydown', onMemoShortcuts)
-  }, [showSettings, showReturn, recordTool, navigationBusy, section, selected, readingMode, filtered, typewriterMode])
+  }, [showSettings, showReturn, recordTool, navigationBusy, section, selected, readingMode, filtered, typewriterMode, sidePaneOpen, sidePanePath, activeFolder, allFolders, folderSidebarCollapsed])
 
   const openMemoContextMenu = (event: React.MouseEvent<HTMLButtonElement>, path: string) => {
     event.preventDefault()
@@ -2836,13 +3115,8 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     type="button"
                     disabled={memoBatchBusy}
                     className={`main-folder-item ${activeFolder === '__all__' ? 'is-selected' : ''}`}
-                    onClick={() => {
-                      flushMarkdown()
-                      if (query) setQuery('')
-                      setSearchExpanded(false)
-                      setActiveFolder('__all__')
-                      setSelectedPath(null)
-                    }}
+                    aria-current={activeFolder === '__all__' ? 'true' : undefined}
+                    onClick={() => selectFolderFilter('__all__')}
                     onContextMenu={(e) => {
                       e.preventDefault()
                       if (memoBatchBusy) return
@@ -2862,6 +3136,26 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     <span className="main-folder-count">{folderCounts.all}</span>
                   </button>
                 </div>
+
+                {folderCounts.uncategorized > 0 && (
+                  <div className={`main-folder-all-wrap ${activeFolder === UNCATEGORIZED_FOLDER ? 'is-selected' : ''}`}>
+                    <span className="main-folder-chevron-spacer" aria-hidden="true" />
+                    <button
+                      type="button"
+                      disabled={memoBatchBusy}
+                      className={`main-folder-item ${activeFolder === UNCATEGORIZED_FOLDER ? 'is-selected' : ''}`}
+                      aria-current={activeFolder === UNCATEGORIZED_FOLDER ? 'true' : undefined}
+                      onClick={() => selectFolderFilter(UNCATEGORIZED_FOLDER)}
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3.5 13 6 5.5h12l2.5 7.5v3.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" fill={activeFolder === UNCATEGORIZED_FOLDER ? 'currentColor' : 'none'} fillOpacity={activeFolder === UNCATEGORIZED_FOLDER ? 0.12 : 0} />
+                        <path d="M3.5 13H8l1.5 2h5l1.5-2h4.5" />
+                      </svg>
+                      <span className="main-folder-name">未分类</span>
+                      <span className="main-folder-count">{folderCounts.uncategorized}</span>
+                    </button>
+                  </div>
+                )}
 
                 {(visibleFolderNodes.length > 0 || creatingFolder) && <div className="main-folder-divider" role="separator" />}
 
@@ -3027,13 +3321,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                               disabled={memoBatchBusy}
                               title={folder}
                               className={`main-folder-item ${activeFolder === folder ? 'is-selected' : ''}`}
-                              onClick={() => {
-                                flushMarkdown()
-                                if (query) setQuery('')
-                                setSearchExpanded(false)
-                                setActiveFolder(folder)
-                                setSelectedPath(null)
-                              }}
+                              onClick={() => selectFolderFilter(folder)}
                               onKeyDown={(e) => {
                                 if (e.key === 'ArrowRight' && node.hasChildren && !node.isExpanded) {
                                   e.preventDefault()
@@ -3156,8 +3444,8 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     <button
                       className="main-create-button"
                       type="button"
-                      disabled={memoBatchBusy || activeFolder === '__all__'}
-                      title={activeFolder === '__all__' ? '请先在左侧选择一个文件夹后再新增' : `新增 (${kbd('⌘N')})`}
+                      disabled={memoBatchBusy || needsFirstFolder}
+                      title={`新增 (${kbd('⌘N')})`}
                       onClick={createMemo}
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3169,9 +3457,9 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     <button
                       type="button"
                       className={`main-import-url-btn ${importingUrlOpen || importingUrlBusy ? 'is-active' : ''}`}
-                      disabled={memoBatchBusy || importingUrlBusy || activeFolder === '__all__'}
+                      disabled={memoBatchBusy || importingUrlBusy || !activeFolderPath}
                       aria-label="从链接导入 Markdown"
-                      title={activeFolder === '__all__' ? '请先在左侧选择一个文件夹后再导入' : '从链接导入 Markdown（支持飞书文档与网页，含图片）'}
+                      title={!activeFolderPath ? '请先在左侧选择一个文件夹后再导入' : '从链接导入 Markdown（支持飞书文档与网页，含图片）'}
                       onClick={() => {
                         setImportingUrlOpen((prev) => {
                           const next = !prev
@@ -3249,6 +3537,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                 const isConflicted = Boolean(conflictFor(memo))
                 const isChecked = selectingMemos && selectedMemoPaths.has(key)
                 const isRowActive = selectingMemos ? isChecked : selected?.path === memo.path
+                const isSidePaneRow = !selectingMemos && sidePaneOpen && sidePanePath === memo.path
                 const searchNeedle = query.trim()
                 const rowTitle = memoTitle(memo.body)
                 const rowMatchCount = searchNeedle ? findTextMatches(memo.body, searchNeedle).length : 0
@@ -3274,7 +3563,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       draggable={!memoBatchBusy && !isConflicted}
                       data-memo-path={memo.path}
                       aria-pressed={selectingMemos ? isChecked : undefined}
-                      className={`main-memo-row ${isRowActive ? 'is-selected' : ''} ${memoContextMenu?.path === memo.path ? 'has-context-menu' : ''}`}
+                      className={`main-memo-row ${isRowActive ? 'is-selected' : ''} ${isSidePaneRow ? 'is-side-pane' : ''} ${memoContextMenu?.path === memo.path ? 'has-context-menu' : ''}`}
                       onDragStart={(e) => {
                         if (selectingMemos && selectedMemoPaths.has(key)) {
                           draggedMemoBatchRef.current = [...selectedMemoPaths.values()]
@@ -3299,6 +3588,9 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       )}
                       <div className="main-memo-row-sub">
                         <time>{dateLabel(displayTime)}</time>
+                        {isSidePaneRow && (
+                          <span className="main-memo-side-badge">右侧</span>
+                        )}
                         {searchNeedle && rowMatchCount > 0 && (
                           <span className="main-memo-match-count">{rowMatchCount} 处</span>
                         )}
@@ -3312,7 +3604,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
               }) : <p className="main-list-empty">
                 {query
                   ? '没有找到符合条件的 Memo'
-                  : activeFolder !== '__all__' && (folderCounts.subtreeByFolder.get(activeFolder) || 0) > 0
+                  : activeFolderPath && (folderCounts.subtreeByFolder.get(activeFolderPath) || 0) > 0
                     ? '该文件夹暂无直接 Memo，可展开左侧子文件夹查看或点击上方新增'
                     : '还没有 Memo，点击上方按钮开始记录'}
               </p>}
@@ -3322,7 +3614,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
             onMouseDown={startSidebarResize} onKeyDown={resizeSidebarWithKey} />
 
           <main
-            className="main-reading-pane"
+            className={`main-reading-pane ${activePreviewRef || sidePaneOpen ? 'has-side-pane' : ''}`}
             style={{
               '--memo-font-family': FONT_FAMILY_STACKS[typography.fontFamily],
               '--memo-font-size': `${typography.fontSize}px`,
@@ -3524,51 +3816,28 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       )}
                     </button>
                   </div>
-                  <div className="main-mention-toolbar-wrap">
-                    <button
-                      ref={mentionToolbarBtnRef}
-                      type="button"
-                      data-memo-mention-trigger="toolbar"
-                      className={`main-reading-tool-button is-icon ${toolbarMentionOpen ? 'is-active' : ''}`}
-                      disabled={!!selectedConflict || memoBatchBusy}
-                      aria-pressed={toolbarMentionOpen}
-                      aria-haspopup="dialog"
-                      aria-label="引用文章"
-                      title="引用 Memo 文章（也可输入 [[ 或 @）"
-                      onClick={() => {
-                        setShowToolsMenu(false)
-                        setInlineMention(null)
-                        setToolbarMentionOpen((open) => {
-                          if (open) {
-                            setToolbarMentionQuery('')
-                            return false
-                          }
-                          return true
-                        })
-                      }}
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93" />
-                        <path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07L13 19.07" />
-                      </svg>
-                    </button>
-                    {toolbarMentionOpen && (
-                      <MemoMentionPopover
-                        mode="toolbar"
-                        candidates={toolbarMentionCandidates}
-                        activeIndex={Math.min(toolbarMentionActiveIndex, Math.max(0, toolbarMentionCandidates.length - 1))}
-                        query={toolbarMentionQuery}
-                        onQueryChange={setToolbarMentionQuery}
-                        onActiveIndexChange={setToolbarMentionActiveIndex}
-                        onSelect={handleSelectToolbarMention}
-                        onClose={() => {
-                          setToolbarMentionOpen(false)
-                          setToolbarMentionQuery('')
-                          mentionToolbarBtnRef.current?.focus()
-                        }}
-                      />
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    className={`main-reading-tool-button is-icon ${sidePaneOpen ? 'is-active' : ''}`}
+                    disabled={memoBatchBusy}
+                    aria-label={sidePaneOpen ? '关闭右侧分屏' : '在右侧并排打开文章'}
+                    title={sidePaneOpen ? '关闭右侧分屏' : `在右侧并排打开或新建文章（${kbd('⇧⌘N')} 直接新建）`}
+                    aria-pressed={sidePaneOpen}
+                    onClick={() => {
+                      if (sidePaneOpen) {
+                        closeSidePane()
+                      } else {
+                        prepareOpenSidePane()
+                      }
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+                      <path d="M12.5 4.5v15" />
+                      <path d="M16.5 10.2v3.6" />
+                      <path d="M14.7 12h3.6" />
+                    </svg>
+                  </button>
                   <div className="main-tools-menu-wrap">
                     <button
                       ref={toolsMenuBtnRef}
@@ -3588,7 +3857,33 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       </svg>
                     </button>
                     {showToolsMenu && (
-                      <div className="main-tools-menu" role="menu" aria-label="更多写作工具菜单">
+                      <div
+                        ref={toolsMenuRef}
+                        className="main-tools-menu"
+                        role="menu"
+                        aria-label="更多写作工具菜单"
+                        onMouseOver={(event) => {
+                          if (!templateSubmenuOpen) return
+                          const target = event.target as HTMLElement | null
+                          if (target?.closest('.main-tools-submenu-wrap')) return
+                          if (target?.closest('button[role="menuitem"]')) {
+                            scheduleTemplateSubmenuClose()
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (templateSubmenuRef.current?.contains(event.target as Node)) return
+                          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                            const items = [...(toolsMenuRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button[role="menuitem"]:not(:disabled), :scope > .main-tools-submenu-wrap > button[role="menuitem"]:not(:disabled)') || [])]
+                            if (!items.length) return
+                            event.preventDefault()
+                            const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+                            const nextIdx = event.key === 'ArrowDown'
+                              ? (idx + 1) % items.length
+                              : (idx <= 0 ? items.length - 1 : idx - 1)
+                            items[nextIdx]?.focus()
+                          }
+                        }}
+                      >
                         <button
                           type="button"
                           role="menuitem"
@@ -3607,6 +3902,28 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           <span className="tools-menu-label">{readingMode === 'split' ? '退出双栏' : '双栏预览'}</span>
                           <kbd className="tools-menu-kbd">{kbd('⌘2')}</kbd>
                         </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="main-tools-menu-item"
+                          aria-label="专注写作模式"
+                          onClick={() => {
+                            setShowToolsMenu(false)
+                            setZenMode(true)
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <polyline points="15 3 21 3 21 9"/>
+                            <polyline points="9 21 3 21 3 15"/>
+                            <line x1="21" y1="3" x2="14" y2="10"/>
+                            <line x1="3" y1="21" x2="10" y2="14"/>
+                          </svg>
+                          <span className="tools-menu-label">专注写作模式</span>
+                          <kbd className="tools-menu-kbd">{kbd('⌘⇧F')}</kbd>
+                        </button>
+
+                        <div className="main-tools-menu-divider" role="separator" />
+
                         <button
                           type="button"
                           role="menuitem"
@@ -3640,6 +3957,111 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           </svg>
                           <span className="tools-menu-label">一键中文排版</span>
                         </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="main-tools-menu-item"
+                          aria-label="插入图片"
+                          disabled={!!selectedConflict || insertingImage}
+                          onClick={() => {
+                            setShowToolsMenu(false)
+                            imageInputRef.current?.click()
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                            <circle cx="8.5" cy="8.5" r="1.5"/>
+                            <polyline points="21 15 16 10 5 21"/>
+                          </svg>
+                          <span className="tools-menu-label">{insertingImage ? '插入中…' : '插入本地图片'}</span>
+                        </button>
+                        <div
+                          className="main-tools-submenu-wrap"
+                          onMouseEnter={() => {
+                            if (selectedConflict) return
+                            cancelTemplateSubmenuClose()
+                            setTemplateSubmenuOpen(true)
+                          }}
+                          onMouseLeave={scheduleTemplateSubmenuClose}
+                        >
+                          <button
+                            ref={templateTriggerRef}
+                            type="button"
+                            role="menuitem"
+                            aria-haspopup="menu"
+                            aria-expanded={templateSubmenuOpen}
+                            aria-label="插入模板"
+                            disabled={!!selectedConflict}
+                            className={`main-tools-menu-item main-tools-submenu-trigger ${templateSubmenuOpen ? 'is-submenu-open' : ''}`}
+                            onClick={() => {
+                              cancelTemplateSubmenuClose()
+                              setTemplateSubmenuOpen((open) => !open)
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault()
+                                cancelTemplateSubmenuClose()
+                                focusTemplateSubmenuOnOpenRef.current = true
+                                setTemplateSubmenuOpen(true)
+                              }
+                            }}
+                          >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="4" y="4" width="16" height="16" rx="2" />
+                              <path d="M8 9h8M8 13h8M8 17h5" />
+                            </svg>
+                            <span className="tools-menu-label">插入模板</span>
+                            <span className="tools-menu-submenu-chevron" aria-hidden="true">
+                              <ChevronIcon direction="right" />
+                            </span>
+                          </button>
+                          {templateSubmenuOpen && !selectedConflict && (
+                            <div
+                              ref={templateSubmenuRef}
+                              className="main-tools-menu main-tools-submenu"
+                              role="menu"
+                              aria-label="插入快捷模板"
+                              onKeyDown={(event) => {
+                                if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                                  event.preventDefault()
+                                  setTemplateSubmenuOpen(false)
+                                  templateTriggerRef.current?.focus()
+                                  return
+                                }
+                                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                  const items = [...(templateSubmenuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') || [])]
+                                  if (!items.length) return
+                                  event.preventDefault()
+                                  const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+                                  const nextIdx = event.key === 'ArrowDown'
+                                    ? (idx + 1) % items.length
+                                    : (idx <= 0 ? items.length - 1 : idx - 1)
+                                  items[nextIdx]?.focus()
+                                }
+                              }}
+                            >
+                              {MEMO_QUICK_TEMPLATES.map((tpl) => (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  role="menuitem"
+                                  className="main-tools-menu-item"
+                                  aria-label={`插入模板：${tpl.label}`}
+                                  onClick={() => {
+                                    setTemplateSubmenuOpen(false)
+                                    setShowToolsMenu(false)
+                                    insertTemplate(tpl)
+                                  }}
+                                >
+                                  <span className="tools-menu-label">{tpl.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="main-tools-menu-divider" role="separator" />
+
                         <button
                           type="button"
                           role="menuitem"
@@ -3679,144 +4101,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           type="button"
                           role="menuitem"
                           className="main-tools-menu-item"
-                          aria-label={selected.pinned ? '取消置顶 Memo' : '置顶 Memo'}
-                          disabled={!!selectedConflict}
-                          onClick={() => {
-                            setShowToolsMenu(false)
-                            togglePinMemo(selected)
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <line x1="12" y1="17" x2="12" y2="22"/>
-                            <path d="M5 17h14v-2l-2-2V5a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v8l-2 2v2z"/>
-                          </svg>
-                          <span className="tools-menu-label">{selected.pinned ? '取消置顶 Memo' : '置顶 Memo'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="main-tools-menu-item"
-                          aria-label="插入图片"
-                          disabled={!!selectedConflict || insertingImage}
-                          onClick={() => {
-                            setShowToolsMenu(false)
-                            imageInputRef.current?.click()
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-                            <circle cx="8.5" cy="8.5" r="1.5"/>
-                            <polyline points="21 15 16 10 5 21"/>
-                          </svg>
-                          <span className="tools-menu-label">{insertingImage ? '插入中…' : '插入本地图片'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="main-tools-menu-item"
-                          aria-label="专注写作模式"
-                          onClick={() => {
-                            setShowToolsMenu(false)
-                            setZenMode(true)
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <polyline points="15 3 21 3 21 9"/>
-                            <polyline points="9 21 3 21 3 15"/>
-                            <line x1="21" y1="3" x2="14" y2="10"/>
-                            <line x1="3" y1="21" x2="10" y2="14"/>
-                          </svg>
-                          <span className="tools-menu-label">专注写作模式</span>
-                          <kbd className="tools-menu-kbd">{kbd('⌘⇧F')}</kbd>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="main-tools-menu-item"
-                          aria-label="打字机模式"
-                          onClick={() => {
-                            setShowToolsMenu(false)
-                            toggleTypewriterMode()
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="2" y="4" width="20" height="16" rx="2"/>
-                            <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/>
-                          </svg>
-                          <span className="tools-menu-label">{typewriterMode ? '打字机模式：已开启' : '打字机模式：已关闭'}</span>
-                          <kbd className="tools-menu-kbd">{kbd('⌘⌥T')}</kbd>
-                        </button>
-                        <div className="main-tools-font-row" role="group" aria-label="正文字号">
-                          <span className="main-tools-font-label">正文字号</span>
-                          <div className="main-tools-font-controls">
-                            <button
-                              type="button"
-                              className="main-tools-font-btn"
-                              aria-label="减小字号"
-                              disabled={typography.fontSize <= MEMO_FONT_SIZES[0]}
-                              onClick={() => void applyMemoFontSizeAction('decrease')}
-                            >
-                              A-
-                            </button>
-                            <button
-                              type="button"
-                              className="main-tools-font-value"
-                              aria-label="重置默认字号"
-                              title={`点击恢复默认（${getDefaultMemoTypographyPreferences().fontSize}px）`}
-                              disabled={typography.fontSize === getDefaultMemoTypographyPreferences().fontSize}
-                              onClick={() => void applyMemoFontSizeAction('reset')}
-                            >
-                              {typography.fontSize}px
-                            </button>
-                            <button
-                              type="button"
-                              className="main-tools-font-btn"
-                              aria-label="增大字号"
-                              disabled={typography.fontSize >= MEMO_FONT_SIZES[MEMO_FONT_SIZES.length - 1]}
-                              onClick={() => void applyMemoFontSizeAction('increase')}
-                            >
-                              A+
-                            </button>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="main-tools-menu-item"
-                          aria-label={revealLabel}
-                          onClick={() => {
-                            setShowToolsMenu(false)
-                            void handleRevealInFinder(selected.path)
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                          </svg>
-                          <span className="tools-menu-label">{revealLabel}</span>
-                          <kbd className="tools-menu-kbd">{kbd('⌘⌥R')}</kbd>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="main-tools-menu-item"
-                          aria-label="在外部应用中打开"
-                          onClick={() => {
-                            setShowToolsMenu(false)
-                            void handleOpenExternal(selected.path)
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                            <polyline points="15 3 21 3 21 9"/>
-                            <line x1="10" y1="14" x2="21" y2="3"/>
-                          </svg>
-                          <span className="tools-menu-label">在外部应用中打开</span>
-                          <kbd className="tools-menu-kbd">{kbd('⌘⌥O')}</kbd>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="main-tools-menu-item"
                           aria-label="查看此 Memo 历史版本"
                           onClick={() => {
                             setShowToolsMenu(false)
@@ -3829,6 +4113,9 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           </svg>
                           <span className="tools-menu-label">查看历史版本</span>
                         </button>
+
+                        <div className="main-tools-menu-divider" role="separator" />
+
                         <button
                           type="button"
                           role="menuitem"
@@ -3847,27 +4134,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           <span className="tools-menu-label">快捷键速查</span>
                           <kbd className="tools-menu-kbd">{kbd('⌘/')}</kbd>
                         </button>
-
-                        <div className="main-tools-menu-divider" role="separator" />
-
-                        <div className="main-tools-menu-title">插入快捷模板</div>
-                        {MEMO_QUICK_TEMPLATES.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            role="menuitem"
-                            className="main-tools-menu-item is-sub"
-                            aria-label={`插入模板：${tpl.label}`}
-                            disabled={!!selectedConflict}
-                            onClick={() => {
-                              setShowToolsMenu(false)
-                              insertTemplate(tpl)
-                            }}
-                          >
-                            <span className="tools-menu-bullet" aria-hidden="true">·</span>
-                            <span className="tools-menu-label">{tpl.label}</span>
-                          </button>
-                        ))}
                       </div>
                     )}
                   </div>
@@ -4076,7 +4342,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
               )}
               {selectedConflict && <button type="button" className="memo-conflict-notice"
                 onClick={() => { void reviewConflict(selectedConflict.recordId) }}>这条 Memo 有多个版本，点击查看并处理</button>}
-              <div ref={readingMainRef} className={`main-reading-main ${activePreviewRef ? 'has-ref-preview' : ''}`}>
+              <div ref={readingMainRef} className={`main-reading-main ${activePreviewRef || sidePaneOpen ? 'has-ref-preview' : ''}`}>
                 <div className={`main-reading-body is-${readingMode}`}>
                 {readingMode !== 'preview' && (
                   <div
@@ -4422,7 +4688,35 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     onOpenMemoLink={openMemoQuickPreviewNested}
                     onGoBack={() => setPreviewRefStack((prev) => prev.slice(0, -1))}
                     onOpenInEditor={openMemoFromReference}
+                    onOpenInSidePane={(target) => openMemoInSidePane(target, 'edit')}
                     onClose={() => setPreviewRefStack([])}
+                  />
+                )}
+                {!activePreviewRef && sidePaneOpen && (
+                  <MemoSidePane
+                    memo={sidePaneMemo}
+                    mainMemo={selected}
+                    allMemos={memos}
+                    conflictedPaths={conflictedMemoPaths}
+                    mode={sidePaneMode}
+                    width={sidePaneWidth}
+                    isConflicted={!!sidePaneConflict}
+                    disabled={memoBatchBusy}
+                    focusTitleToken={sidePaneFocusTitleToken}
+                    pickerOpen={sidePanePickerOpen}
+                    onPickerOpenChange={setSidePanePickerOpen}
+                    onModeChange={setSidePaneMode}
+                    onResizeStart={startSidePaneResize}
+                    onResizeKeyDown={resizeSidePaneWithKey}
+                    onEditBody={(target, nextBody) => editMemo(target, nextBody, false, undefined, { selectInMain: false })}
+                    onSelectMemo={(target) => openMemoInSidePane(target, 'preview')}
+                    onCreateNew={createMemoInSidePane}
+                    onSwapWithMain={swapMainAndSidePane}
+                    onOpenInMain={openSidePaneMemoInMain}
+                    onFlush={flushMarkdown}
+                    resolveMemoLink={resolveMemoLinkForPreview}
+                    onOpenMemoLink={openMemoLinkInSidePane}
+                    onClose={closeSidePane}
                   />
                 )}
               </div>
@@ -4486,6 +4780,26 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                 }
               }}
             >
+              {targetMemo && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="is-neutral"
+                  disabled={selected?.path === targetMemo.path || memoBatchBusy}
+                  onClick={() => {
+                    contextMenuOriginRef.current?.focus()
+                    setMemoContextMenu(null)
+                    openMemoInSidePane(targetMemo, 'preview')
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+                    <path d="M12.5 4.5v15" />
+                  </svg>
+                  <span className="context-menu-label">在右侧并排打开</span>
+                  <kbd className="context-menu-kbd">{kbd('⌥点击')}</kbd>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -5020,6 +5334,14 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                   <div className="shortcuts-row">
                     <span>新增</span>
                     <span className="shortcut-badge">{kbd('⌘ N')}</span>
+                  </div>
+                  <div className="shortcuts-row">
+                    <span>在右侧并排新建</span>
+                    <span className="shortcut-badge">{kbd('⌘ ⇧ N')}</span>
+                  </div>
+                  <div className="shortcuts-row">
+                    <span>在右侧打开已有文章</span>
+                    <span className="shortcut-badge">{kbd('⌥ 点击列表')}</span>
                   </div>
                   <div className="shortcuts-row">
                     <span>下一条 Memo</span>

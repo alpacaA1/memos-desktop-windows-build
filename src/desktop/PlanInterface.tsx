@@ -511,7 +511,7 @@ export function PlanInterface({ query, onMessage, initialPlanId, onOpenTodo }: P
           try {
             const url = normalizeSourceUrl(selected.sourceUrl!)
             if (!url) return
-            if (usesNativeRecordStore()) void invoke('open_plan_source_url', { url }).catch(() => onMessage('来源链接打开失败'))
+            if (usesNativeRecordStore()) void invoke('open_external_http_url', { url }).catch(() => onMessage('来源链接打开失败'))
             else window.open(url, '_blank', 'noopener,noreferrer')
           } catch (error) { onMessage(error instanceof Error ? error.message : '来源链接无效') }
         }}>查看原内容 ↗</button>}

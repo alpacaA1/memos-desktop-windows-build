@@ -993,11 +993,11 @@ async fn open_main_interface(app: AppHandle) -> Result<(), String> {
 
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
-async fn open_plan_source_url(url: String) -> Result<(), String> {
-    let parsed = tauri::Url::parse(&url).map_err(|_| "来源链接无效")?;
+async fn open_external_http_url(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| "链接无效")?;
     if !["http", "https"].contains(&parsed.scheme()) || parsed.host_str().is_none()
         || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("仅支持 http 或 https 来源链接".into());
+        return Err("仅支持 http 或 https 链接".into());
     }
     #[cfg(target_os = "macos")]
     std::process::Command::new("open").arg(parsed.as_str()).spawn().map_err(|error| error.to_string())?;
@@ -1526,7 +1526,7 @@ pub fn run() {
             hide_window,
             toggle_window_visibility,
             open_main_interface,
-            open_plan_source_url,
+            open_external_http_url,
             show_capture_window,
             open_return_window,
             return_store::read_return_store,

@@ -2,7 +2,10 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
+import { getVersion } from '@tauri-apps/api/app'
 import * as settingsModule from '../shared/settings'
+import * as platform from '../shared/platform'
+import * as storage from '../shared/storage-adapter'
 import { SettingsInterface } from './SettingsInterface'
 // @ts-expect-error React test environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -30,6 +33,54 @@ async function selectBackup() {
   await act(async()=>{ const select=container.querySelector<HTMLSelectElement>('#settings-backup-choice')!; select.value='backup-1'; select.dispatchEvent(new Event('change',{bubbles:true})) })
   await act(async()=>button('校验并预览').click())
 }
+
+describe('Windows version check', () => {
+  beforeEach(async () => {
+    vi.spyOn(platform, 'isWindowsDesktop').mockReturnValue(true)
+    vi.spyOn(storage, 'usesNativeRecordStore').mockReturnValue(true)
+    vi.mocked(getVersion).mockResolvedValue('0.2.9')
+    await act(async () => button('关于').click())
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.mocked(getVersion).mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  it('checks only on request and opens the verified version page in the default browser', async () => {
+    const fetchVersion = vi.fn().mockResolvedValue(new Response(JSON.stringify({ version: '0.2.10', url: 'https://example.com/' })))
+    vi.stubGlobal('fetch', fetchVersion)
+    expect(fetchVersion).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalledWith('check_local_update', {})
+
+    await act(async () => button('检查更新').click())
+    expect(fetchVersion).toHaveBeenCalledWith('https://alpacaa1.github.io/memos-desktop/windows.json', expect.objectContaining({ credentials: 'omit', redirect: 'error' }))
+    expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toContain('发现新版本 0.2.10，当前版本 0.2.9')
+    await act(async () => button('前往下载').click())
+    expect(invoke).toHaveBeenCalledWith('open_external_http_url', { url: 'https://github.com/alpacaA1/memos-desktop-windows-build/releases/tag/v0.2.10' })
+  })
+
+  it('reports request or data failures and recovers on retry without offering a downgrade', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ version: '0.2.10-preview' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ version: '0.2.9' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ version: '0.2.8' }))))
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => button('检查更新').click())
+      expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toBe('暂时无法检查更新，请重试')
+      expect(button('前往下载')).toBeUndefined()
+    }
+    await act(async () => button('检查更新').click())
+    expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toBe('已是最新版本')
+    await act(async () => button('检查更新').click())
+    expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toBe('当前版本 0.2.9，最新正式版 0.2.8')
+    expect(button('前往下载')).toBeUndefined()
+  })
+})
+
 describe('backup recovery settings',()=>{
   it('requires verified preview and a second confirmation, with cancellation preserving data',async()=>{
     await selectBackup()

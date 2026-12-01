@@ -13,7 +13,7 @@ import {
   saveSettings,
 } from '../shared/settings'
 import { buildMemoExportFiles } from '../shared/memo-format'
-import { formatShortcut } from '../shared/platform'
+import { formatShortcut, isWindowsDesktop } from '../shared/platform'
 import { usesNativeRecordStore } from '../shared/storage-adapter'
 import { createLocalBackup, getLocalDataInventory, type LocalDataInventory } from '../shared/local-backup'
 import { BrandGlyph } from '../shared/BrandGlyph'
@@ -71,7 +71,67 @@ type LocalUpdateResult = {
   relaunching: boolean
 }
 
+const windowsVersionUrl = 'https://alpacaa1.github.io/memos-desktop/windows.json'
+const windowsReleaseUrl = 'https://github.com/alpacaA1/memos-desktop-windows-build/releases/tag/'
+
+function stableVersionParts(version: unknown): number[] {
+  if (typeof version !== 'string' || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)) {
+    throw new Error('版本号无效')
+  }
+  const parts = version.split('.').map(Number)
+  if (!parts.every(Number.isSafeInteger) || parts.join('.') !== version) throw new Error('版本号无效')
+  return parts
+}
+
+function WindowsUpdateCheck({ currentVersion, onMessage }: { currentVersion: string; onMessage: (message: string) => void }) {
+  const [status, setStatus] = useState<'idle' | 'checking' | 'latest' | 'available' | 'error'>('idle')
+  const [latestVersion, setLatestVersion] = useState<string | null>(null)
+
+  const check = async () => {
+    setStatus('checking')
+    setLatestVersion(null)
+    try {
+      const current = stableVersionParts(currentVersion)
+      const response = await fetch(windowsVersionUrl, {
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      })
+      if (!response.ok) throw new Error('版本信息不可用')
+      const { version } = await response.json() as { version: string }
+      const latest = stableVersionParts(version)
+      const difference = latest.findIndex((part, index) => part !== current[index])
+      setLatestVersion(version)
+      setStatus(difference !== -1 && latest[difference] > current[difference] ? 'available' : 'latest')
+    } catch {
+      setStatus('error')
+    }
+  }
+
+  const openRelease = () => {
+    if (!latestVersion) return
+    void invoke('open_external_http_url', { url: `${windowsReleaseUrl}v${latestVersion}` })
+      .catch(() => onMessage('无法打开 GitHub 发布页，请重试'))
+  }
+
+  return <div className="main-settings-about-update">
+    <div className="main-settings-about-update-actions">
+      <button type="button" className="main-settings-action-secondary" disabled={status === 'checking' || currentVersion === '读取中…'} onClick={() => void check()}>
+        {status === 'checking' ? '检查中…' : '检查更新'}
+      </button>
+      {status === 'available' && <button type="button" className="main-settings-action-primary" onClick={openRelease}>前往下载</button>}
+    </div>
+    <p className="main-settings-about-update-note" role="status">
+      {status === 'available' && `发现新版本 ${latestVersion}，当前版本 ${currentVersion}`}
+      {status === 'latest' && (latestVersion === currentVersion ? '已是最新版本' : `当前版本 ${currentVersion}，最新正式版 ${latestVersion}`)}
+      {status === 'error' && '暂时无法检查更新，请重试'}
+    </p>
+  </div>
+}
+
 function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) => void; onBusyChange?: (busy: boolean) => void }) {
+  const windowsUpdateAvailable = usesNativeRecordStore() && isWindowsDesktop()
   const [appVersion, setAppVersion] = useState('读取中…')
   const [tauriVersion, setTauriVersion] = useState('读取中…')
   const [updateInfo, setUpdateInfo] = useState<LocalUpdateInfo | null>(null)
@@ -102,9 +162,9 @@ function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) 
       setAppVersion(app.status === 'fulfilled' ? app.value : '暂不可用')
       setTauriVersion(tauri.status === 'fulfilled' ? tauri.value : '暂不可用')
     })
-    void refreshUpdateInfo(true)
+    if (!windowsUpdateAvailable) void refreshUpdateInfo(true)
     return () => { active = false }
-  }, [])
+  }, [windowsUpdateAvailable])
 
   const runUpdate = async (rebuild: boolean) => {
     setUpdatingMode(rebuild ? 'rebuild' : 'install')
@@ -152,6 +212,7 @@ function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) 
           </>
         )}
       </dl>
+      {windowsUpdateAvailable && <WindowsUpdateCheck currentVersion={appVersion} onMessage={onMessage} />}
       {updateInfo?.supported && (
         <div className="main-settings-about-update">
           <div className="main-settings-about-update-actions">

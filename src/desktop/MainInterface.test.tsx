@@ -2343,6 +2343,54 @@ describe('MainInterface', () => {
     expect(container.querySelector('.main-folder-sidebar')).toBeTruthy()
   })
 
+  it.each([
+    { action: 'closing the right pane', deleteFails: false },
+    { action: 'a failed deletion', deleteFails: true },
+  ])('preserves a pending right-pane edit after $action', async ({ deleteFails }) => {
+    let releaseLeftSave!: () => void
+    const leftSave = new Promise<void>((resolve) => { releaseLeftSave = resolve })
+    const updateSavedMemo = settings.updateSavedMemo
+    const updateSpy = vi.spyOn(settings, 'updateSavedMemo').mockImplementation(async (path, patch) => {
+      if (path === 'one.md') await leftSave
+      return updateSavedMemo(path, patch)
+    })
+    const rightMarkdownWrites: string[] = []
+    invokeMock.mockImplementation(async (command: string, args?: { filename: string; record: { body: string } }) => {
+      if (command === 'delete_local_memo' && args?.filename === 'two.md') throw new Error('File is locked')
+      if (command === 'save_local_memo' && args?.filename === 'two.md') {
+        const committed = (await settings.getSavedMemos()).find((memo) => memo.path === args.filename)
+        if (committed?.body !== args.record.body) return null
+        rightMarkdownWrites.push(args.record.body)
+      }
+      return '/tmp/memo.md'
+    })
+
+    await act(async () => root.render(<MainInterface />))
+    const rightRow = container.querySelector('[data-memo-path="two.md"]')!
+    await act(async () => rightRow.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="切换右侧为编辑"]')!.click())
+    await act(async () => typeInto(container.querySelector<HTMLTextAreaElement>('.main-edit-body')!, '左侧更新'))
+    expect(updateSpy).toHaveBeenCalledWith('one.md', expect.anything())
+    await act(async () => typeInto(container.querySelector<HTMLTextAreaElement>('.memo-side-pane-textarea')!, '右侧更新'))
+    if (deleteFails) {
+      await act(async () => rightRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+      const deleteItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find((item) => item.textContent?.includes('删除 Memo'))!
+      await act(async () => deleteItem.click())
+      await act(async () => container.querySelector<HTMLButtonElement>('.delete-confirm-actions .is-destructive')!.click())
+    } else {
+      await act(async () => container.querySelector<HTMLButtonElement>('.memo-side-pane [aria-label="关闭右侧分屏"]')!.click())
+    }
+    expect(rightMarkdownWrites).toEqual([])
+
+    await act(async () => releaseLeftSave())
+    expect(rightMarkdownWrites).toEqual(['个人想法\n右侧更新'])
+    if (deleteFails) {
+      expect(container.querySelector('.main-toast')?.textContent).toBe('删除 Memo 失败')
+      expect((await settings.getSavedMemos()).find((memo) => memo.path === 'two.md')?.body).toBe('个人想法\n右侧更新')
+    }
+  })
+
   it('creates a new memo in the right side pane with Shift+Cmd+N, inserts main memo link, and stays mutually exclusive with single-doc split preview', async () => {
     localStorage.setItem(
       'memos_saved_list',

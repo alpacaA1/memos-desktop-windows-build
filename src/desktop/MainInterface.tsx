@@ -427,8 +427,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const pendingDiskMap = useRef<Map<string, SavedMemoEntry>>(new Map())
   const diskTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const activeEditingMap = useRef<Map<string, { body: string; photoIds?: string[] }>>(new Map())
-  const isSavingRecordRef = useRef(false)
-  const pendingRecordSaves = useRef<Map<string, { path: string; body: string; photoIds?: string[] }>>(new Map())
+  const pendingRecordSaves = useRef<Map<string, { body: string; photoIds?: string[] }>>(new Map())
   const titleRef = useRef<HTMLInputElement>(null)
   const bodyTextareaRef = useRef<HTMLTextAreaElement>(null)
   const editorHighlightRef = useRef<HTMLDivElement>(null)
@@ -706,38 +705,35 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     titleRef.current?.focus()
   }, [selectedPath])
 
-  const drainNextRecordSave = () => {
-    const nextEntry = pendingRecordSaves.current.entries().next()
-    if (nextEntry.done) {
-      isSavingRecordRef.current = false
+  const scheduleRecordSave = (path: string, body: string, photoIds?: string[]) => {
+    const pending = pendingRecordSaves.current
+    const queued = pending.get(path)
+    if (queued) {
+      queued.body = body
+      queued.photoIds = photoIds
       return
     }
-    const [targetPath, payload] = nextEntry.value
-    pendingRecordSaves.current.delete(targetPath)
-    isSavingRecordRef.current = true
+
+    const payload = { body, photoIds }
+    pending.set(path, payload)
+    // Queue the record before blur or navigation can queue its Markdown copy.
     saveQueue.current = saveQueue.current.then(async () => {
+      if (pending.get(path) !== payload) return
+      pending.delete(path)
       try {
         await updateSavedMemo(
-          payload.path,
+          path,
           payload.photoIds !== undefined ? { body: payload.body, photoIds: payload.photoIds } : { body: payload.body },
         )
       } catch {
         flash('自动保存失败')
       } finally {
-        const active = activeEditingMap.current.get(targetPath)
-        if (active && active.body === payload.body && !pendingRecordSaves.current.has(targetPath)) {
-          activeEditingMap.current.delete(targetPath)
+        const active = activeEditingMap.current.get(path)
+        if (active?.body === payload.body && active.photoIds === payload.photoIds && !pending.has(path)) {
+          activeEditingMap.current.delete(path)
         }
-        drainNextRecordSave()
       }
     })
-  }
-
-  const scheduleRecordSave = (path: string, body: string, photoIds?: string[]) => {
-    pendingRecordSaves.current.set(path, { path, body, ...(photoIds !== undefined ? { photoIds } : {}) })
-    if (!isSavingRecordRef.current) {
-      drainNextRecordSave()
-    }
   }
 
   const clearPendingSaveForPath = (path: string) => {
@@ -758,9 +754,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
         clearTimeout(timer)
         diskTimers.current.delete(targetPath)
       }
-      if (pendingRecordSaves.current.has(targetPath) && !isSavingRecordRef.current) {
-        drainNextRecordSave()
-      }
       const memo = pendingDiskMap.current.get(targetPath)
       pendingDiskMap.current.delete(targetPath)
       if (!memo) return
@@ -780,9 +773,6 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       clearTimeout(timer)
     }
     diskTimers.current.clear()
-    if (pendingRecordSaves.current.size > 0 && !isSavingRecordRef.current) {
-      drainNextRecordSave()
-    }
     const memosToWrite = [...pendingDiskMap.current.values()]
     pendingDiskMap.current.clear()
     if (!memosToWrite.length) return
@@ -2655,11 +2645,11 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     if (deletingMemoPath) return
     setDeletingMemoPath(path)
     try {
-      clearPendingSaveForPath(path)
       flushMarkdown()
       await saveQueue.current
       const settings = await getSettings()
       await deleteMemoWithLocalFile(path, settings.localMemosDir)
+      clearPendingSaveForPath(path)
       setMemos((entries) => entries.filter((memo) => memo.path !== path))
       setSelectedPath((current) => current === path ? null : current)
       setSidePanePath((current) => current === path ? null : current)

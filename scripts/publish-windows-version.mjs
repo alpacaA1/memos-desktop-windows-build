@@ -42,9 +42,16 @@ if (digest !== expected || installer.digest !== `sha256:${digest}` || checksum.d
 }
 
 const current = readPublishedVersion()
-const content = Buffer.from(`${JSON.stringify({ version })}\n`)
+const notes = typeof release.body === 'string' ? release.body.trim() : ''
+const payload = {
+  version,
+  sha256: digest,
+  size: installerBytes.length,
+  ...(notes ? { notes } : {}),
+}
+const content = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`)
 if (current && Buffer.from(current.content, 'base64').equals(content)) {
-  console.log(`已验证安装包，公开版本号已是 ${version}`)
+  console.log(`已验证安装包，公开版本信息已是 ${version}`)
 } else {
   if (JSON.parse(github(latestReleasePath)).id !== release.id) throw new Error('校验期间正式版已变化，请重新执行')
   execFileSync('gh', ['api', '--method', 'PUT', versionPath, '--input', '-'], {

@@ -1599,6 +1599,7 @@ pub fn run() {
             footprint_net::search_amap_poi,
             local_update::check_local_update,
             local_update::install_local_update,
+            local_update::download_and_launch_windows_update,
             memo_export::get_default_export_dir,
             memo_export::pick_export_dir,
             memo_export::export_memo_document,

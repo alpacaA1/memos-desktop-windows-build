@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { getTauriVersion, getVersion } from '@tauri-apps/api/app'
@@ -96,6 +96,13 @@ type LocalUpdateResult = {
 const windowsVersionUrl = 'https://alpacaa1.github.io/memos-desktop/windows.json'
 const windowsReleaseUrl = 'https://github.com/alpacaA1/memos-desktop-windows-build/releases/tag/'
 
+type WindowsUpdateManifest = {
+  version: string
+  sha256: string | null
+  size: number | null
+  notes: string | null
+}
+
 function stableVersionParts(version: unknown): number[] {
   if (typeof version !== 'string' || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)) {
     throw new Error('版本号无效')
@@ -105,13 +112,69 @@ function stableVersionParts(version: unknown): number[] {
   return parts
 }
 
-function WindowsUpdateCheck({ currentVersion, onMessage }: { currentVersion: string; onMessage: (message: string) => void }) {
+function parseWindowsUpdateManifest(raw: unknown): WindowsUpdateManifest {
+  if (!raw || typeof raw !== 'object') throw new Error('版本信息无效')
+  const record = raw as Record<string, unknown>
+  stableVersionParts(record.version)
+  const sha256 = typeof record.sha256 === 'string' && /^[a-f0-9]{64}$/.test(record.sha256) ? record.sha256 : null
+  const size = typeof record.size === 'number' && Number.isSafeInteger(record.size) && record.size > 0 ? record.size : null
+  const notes = typeof record.notes === 'string' && record.notes.trim() ? record.notes.trim() : null
+  return {
+    version: record.version as string,
+    sha256,
+    size,
+    notes,
+  }
+}
+
+function formatInstallerBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+function WindowsUpdateCheck({
+  currentVersion,
+  onMessage,
+  onBusyChange,
+}: {
+  currentVersion: string
+  onMessage: (message: string) => void
+  onBusyChange?: (busy: boolean) => void
+}) {
   const [status, setStatus] = useState<'idle' | 'checking' | 'latest' | 'available' | 'error'>('idle')
-  const [latestVersion, setLatestVersion] = useState<string | null>(null)
+  const [manifest, setManifest] = useState<WindowsUpdateManifest | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [installState, setInstallState] = useState<'idle' | 'downloading' | 'launching'>('idle')
+  const [installError, setInstallError] = useState<string | null>(null)
+  const dialogTitleId = useId()
+  const dialogDescId = useId()
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+
+  const installing = installState !== 'idle'
+  const latestVersion = manifest?.version ?? null
+
+  useEffect(() => {
+    if (!dialogOpen) return
+    const previousFocus = document.activeElement as HTMLElement | null
+    ;(confirmRef.current ?? cancelRef.current)?.focus()
+    return () => {
+      if (previousFocus?.isConnected) previousFocus.focus()
+    }
+  }, [dialogOpen])
+
+  const closeDialog = () => {
+    if (installing) return
+    setDialogOpen(false)
+  }
 
   const check = async () => {
     setStatus('checking')
-    setLatestVersion(null)
+    setManifest(null)
+    setDialogOpen(false)
+    setInstallState('idle')
+    setInstallError(null)
     try {
       const current = stableVersionParts(currentVersion)
       const response = await fetch(windowsVersionUrl, {
@@ -121,11 +184,13 @@ function WindowsUpdateCheck({ currentVersion, onMessage }: { currentVersion: str
         signal: AbortSignal.timeout(8000),
       })
       if (!response.ok) throw new Error('版本信息不可用')
-      const { version } = await response.json() as { version: string }
-      const latest = stableVersionParts(version)
+      const parsed = parseWindowsUpdateManifest(await response.json())
+      const latest = stableVersionParts(parsed.version)
       const difference = latest.findIndex((part, index) => part !== current[index])
-      setLatestVersion(version)
-      setStatus(difference !== -1 && latest[difference] > current[difference] ? 'available' : 'latest')
+      const hasNewer = difference !== -1 && latest[difference] > current[difference]
+      setManifest(parsed)
+      setStatus(hasNewer ? 'available' : 'latest')
+      if (hasNewer) setDialogOpen(true)
     } catch {
       setStatus('error')
     }
@@ -137,18 +202,119 @@ function WindowsUpdateCheck({ currentVersion, onMessage }: { currentVersion: str
       .catch(() => onMessage('无法打开 GitHub 发布页，请重试'))
   }
 
+  const startDownloadAndInstall = async () => {
+    if (!manifest?.sha256 || installing) return
+    setInstallState('downloading')
+    setInstallError(null)
+    onBusyChange?.(true)
+    try {
+      await invoke('download_and_launch_windows_update', {
+        version: manifest.version,
+        sha256: manifest.sha256,
+        expectedSize: manifest.size,
+      })
+      setInstallState('launching')
+      onMessage(`安装包 v${manifest.version} 校验通过，正在启动安装向导…`)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      setInstallError(msg)
+      setInstallState('idle')
+      onBusyChange?.(false)
+    }
+  }
+
   return <div className="main-settings-about-update">
     <div className="main-settings-about-update-actions">
-      <button type="button" className="main-settings-action-secondary" disabled={status === 'checking' || currentVersion === '读取中…'} onClick={() => void check()}>
+      <button type="button" className="main-settings-action-secondary" disabled={status === 'checking' || installing || currentVersion === '读取中…'} onClick={() => void check()}>
         {status === 'checking' ? '检查中…' : '检查更新'}
       </button>
-      {status === 'available' && <button type="button" className="main-settings-action-primary" onClick={openRelease}>前往下载</button>}
+      {status === 'available' && manifest && (
+        <button type="button" className="main-settings-action-primary" disabled={installing} onClick={() => setDialogOpen(true)}>
+          查看更新
+        </button>
+      )}
     </div>
     <p className="main-settings-about-update-note" role="status">
       {status === 'available' && `发现新版本 ${latestVersion}，当前版本 ${currentVersion}`}
       {status === 'latest' && (latestVersion === currentVersion ? '已是最新版本' : `当前版本 ${currentVersion}，最新正式版 ${latestVersion}`)}
       {status === 'error' && '暂时无法检查更新，请重试'}
     </p>
+    {dialogOpen && manifest && (
+      <div
+        className="delete-confirm-backdrop"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !installing) closeDialog()
+        }}
+      >
+        <div
+          className="delete-confirm-dialog windows-update-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={dialogTitleId}
+          aria-describedby={dialogDescId}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !installing) {
+              event.stopPropagation()
+              closeDialog()
+            }
+          }}
+        >
+          <h2 id={dialogTitleId}>发现新版本 v{manifest.version}</h2>
+          <p className="windows-update-meta">
+            <span>当前 v{currentVersion} → 最新 v{manifest.version}</span>
+            {manifest.size !== null && <span> · {formatInstallerBytes(manifest.size)}</span>}
+          </p>
+          {manifest.notes && <div className="windows-update-notes">{manifest.notes}</div>}
+          <p id={dialogDescId}>
+            {manifest.sha256
+              ? '确认后将自动下载官方安装包、校验 SHA-256，并启动安装向导（当前应用会自动退出以便覆盖安装）。'
+              : '当前版本清单未附带 SHA-256 校验值，请通过浏览器前往发布页手动下载安装。'}
+          </p>
+          {installState === 'downloading' && (
+            <p className="windows-update-progress" role="status">正在下载安装包并校验 SHA-256，请稍候…</p>
+          )}
+          {installState === 'launching' && (
+            <p className="windows-update-progress" role="status">校验通过，正在启动安装向导…</p>
+          )}
+          {installError && (
+            <pre className="main-settings-about-update-error windows-update-error" role="alert">{installError}</pre>
+          )}
+          <div className="windows-update-actions">
+            <button ref={cancelRef} type="button" className="main-settings-action-secondary" disabled={installing} onClick={closeDialog}>
+              稍后再说
+            </button>
+            {(!manifest.sha256 || installError) && (
+              <button
+                ref={!manifest.sha256 ? confirmRef : undefined}
+                type="button"
+                className={manifest.sha256 ? 'main-settings-action-secondary' : 'main-settings-action-primary'}
+                disabled={installing}
+                onClick={openRelease}
+              >
+                前往下载
+              </button>
+            )}
+            {manifest.sha256 && (
+              <button
+                ref={confirmRef}
+                type="button"
+                className="main-settings-action-primary"
+                disabled={installing}
+                onClick={() => void startDownloadAndInstall()}
+              >
+                {installState === 'downloading'
+                  ? '下载并校验中…'
+                  : installState === 'launching'
+                    ? '启动安装中…'
+                    : installError
+                      ? '重试下载'
+                      : '确认下载并安装'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )}
   </div>
 }
 
@@ -234,7 +400,7 @@ function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) 
           </>
         )}
       </dl>
-      {windowsUpdateAvailable && <WindowsUpdateCheck currentVersion={appVersion} onMessage={onMessage} />}
+      {windowsUpdateAvailable && <WindowsUpdateCheck currentVersion={appVersion} onMessage={onMessage} onBusyChange={onBusyChange} />}
       {updateInfo?.supported && (
         <div className="main-settings-about-update">
           <div className="main-settings-about-update-actions">

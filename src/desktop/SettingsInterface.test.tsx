@@ -67,7 +67,7 @@ describe('Windows version check', () => {
     vi.unstubAllGlobals()
   })
 
-  it('checks only on request and opens the verified version page in the default browser', async () => {
+  it('checks only on request, pops up update dialog, and falls back to browser when sha256 is absent', async () => {
     const fetchVersion = vi.fn().mockResolvedValue(new Response(JSON.stringify({ version: '0.2.10', url: 'https://example.com/' })))
     vi.stubGlobal('fetch', fetchVersion)
     expect(fetchVersion).not.toHaveBeenCalled()
@@ -76,8 +76,49 @@ describe('Windows version check', () => {
     await act(async () => button('检查更新').click())
     expect(fetchVersion).toHaveBeenCalledWith('https://alpacaa1.github.io/memos-desktop/windows.json', expect.objectContaining({ credentials: 'omit', redirect: 'error' }))
     expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toContain('发现新版本 0.2.10，当前版本 0.2.9')
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('发现新版本 v0.2.10')
     await act(async () => button('前往下载').click())
     expect(invoke).toHaveBeenCalledWith('open_external_http_url', { url: 'https://github.com/alpacaA1/memos-desktop-windows-build/releases/tag/v0.2.10' })
+  })
+
+  it('downloads and launches installer after confirming in the update dialog, and handles errors with retry/fallback', async () => {
+    const sha256 = 'a'.repeat(64)
+    const fetchVersion = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      version: '0.3.2',
+      sha256,
+      size: 5_347_738,
+      notes: '修复同步并新增应用内更新',
+    })))
+    vi.stubGlobal('fetch', fetchVersion)
+
+    await act(async () => button('检查更新').click())
+    const dialog = container.querySelector('[role="dialog"]')!
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toContain('发现新版本 v0.3.2')
+    expect(dialog.textContent).toContain('5.1 MB')
+    expect(dialog.textContent).toContain('修复同步并新增应用内更新')
+
+    // Closing with 稍后再说 keeps the inline 查看更新 button to reopen later.
+    await act(async () => button('稍后再说').click())
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    await act(async () => button('查看更新').click())
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+
+    // First attempt fails: shows error and offers both 重试下载 and 前往下载 fallback.
+    vi.mocked(invoke).mockImplementationOnce(async () => { throw new Error('仓库尚未设为公开') })
+    await act(async () => button('确认下载并安装').click())
+    expect(invoke).toHaveBeenCalledWith('download_and_launch_windows_update', {
+      version: '0.3.2',
+      sha256,
+      expectedSize: 5_347_738,
+    })
+    expect(container.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('仓库尚未设为公开')
+    expect(button('前往下载')).toBeDefined()
+
+    // Retry succeeds and enters launching state.
+    vi.mocked(invoke).mockResolvedValueOnce({ version: '0.3.2', installerPath: 'C:\\updates\\setup.exe', launching: true })
+    await act(async () => button('重试下载').click())
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('校验通过，正在启动安装向导')
   })
 
   it('reports request or data failures and recovers on retry without offering a downgrade', async () => {
@@ -90,13 +131,16 @@ describe('Windows version check', () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       await act(async () => button('检查更新').click())
       expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toBe('暂时无法检查更新，请重试')
-      expect(button('前往下载')).toBeUndefined()
+      expect(container.querySelector('[role="dialog"]')).toBeNull()
+      expect(button('查看更新')).toBeUndefined()
     }
     await act(async () => button('检查更新').click())
     expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toBe('已是最新版本')
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
     await act(async () => button('检查更新').click())
     expect(container.querySelector('.main-settings-about [role="status"]')?.textContent).toBe('当前版本 0.2.9，最新正式版 0.2.8')
-    expect(button('前往下载')).toBeUndefined()
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(button('查看更新')).toBeUndefined()
   })
 })
 

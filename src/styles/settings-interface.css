@@ -851,6 +851,51 @@
   overflow-wrap: anywhere;
 }
 
+.windows-update-dialog {
+  width: min(440px, 100%);
+}
+
+.windows-update-meta {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--secondary-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.windows-update-notes {
+  margin-top: 12px;
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-sidebar);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.windows-update-progress {
+  margin: 12px 0 0;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.windows-update-error {
+  margin-top: 12px;
+}
+
+.windows-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
 .main-settings :is(button, input, select):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

@@ -52,6 +52,135 @@ async fn open_android_link(url: String) -> Result<(), String> {
         .map_err(|error| error.to_string())?
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedAndroidFile {
+    path: String,
+    mime_type: String,
+    name: String,
+    exif_lat: Option<f64>,
+    exif_lng: Option<f64>,
+    exif_date: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct PickedAndroidResponse {
+    cancelled: bool,
+    #[serde(default)]
+    files: Vec<PickedAndroidFile>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportedAndroidPhoto {
+    id: String,
+    mime_type: String,
+    size: u64,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exif_lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exif_lng: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exif_date: Option<String>,
+}
+
+#[tauri::command]
+async fn pick_android_photos(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::sync_queue::SyncQueueState>,
+    max_count: Option<u32>,
+    max_bytes: Option<u64>,
+) -> Result<Option<Vec<ImportedAndroidPhoto>>, String> {
+    let temp_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("upload-temp");
+    crate::photo_store::mkdir(&temp_dir)?;
+    let max_count = max_count.unwrap_or(9).clamp(1, 9);
+    let max_bytes = max_bytes.unwrap_or(20 * 1024 * 1024).clamp(1024, 64 * 1024 * 1024);
+    let temp_dir_str = temp_dir.to_string_lossy().into_owned();
+    let response: PickedAndroidResponse = tauri::async_runtime::spawn_blocking(move || {
+        call(
+            "pickPhotos",
+            serde_json::json!({
+                "tempDir": temp_dir_str,
+                "maxCount": max_count,
+                "maxBytes": max_bytes,
+            }),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    if response.cancelled {
+        return Ok(None);
+    }
+
+    let canonical_temp_dir = std::fs::canonicalize(&temp_dir).map_err(|error| error.to_string())?;
+    let photo_root = crate::photo_store::photo_root(&app)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+
+    let mut imported = Vec::with_capacity(response.files.len());
+    let mut first_error: Option<String> = None;
+
+    {
+        let _guard = state.0.lock().map_err(|_| "照片存储锁失败")?;
+        for (index, item) in response.files.iter().enumerate() {
+            let candidate = std::path::PathBuf::from(&item.path);
+            let result = (|| -> Result<ImportedAndroidPhoto, String> {
+                let canonical =
+                    std::fs::canonicalize(&candidate).map_err(|error| error.to_string())?;
+                let file_name = canonical
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or("照片临时文件名无效")?;
+                if canonical.parent() != Some(canonical_temp_dir.as_path())
+                    || !file_name.starts_with("memos-photo-")
+                    || !file_name.ends_with(".tmp")
+                {
+                    return Err("照片临时文件路径无效".into());
+                }
+                let photo_id = format!("ap-{stamp}-{index}");
+                let info = crate::photo_store::import_temp_file_at(
+                    &photo_root,
+                    &photo_id,
+                    &item.mime_type,
+                    &canonical,
+                    max_bytes,
+                )?;
+                Ok(ImportedAndroidPhoto {
+                    id: info.id,
+                    mime_type: info.mime_type,
+                    size: info.size,
+                    name: item.name.clone(),
+                    exif_lat: item.exif_lat,
+                    exif_lng: item.exif_lng,
+                    exif_date: item.exif_date.clone(),
+                })
+            })();
+            let _ = std::fs::remove_file(&candidate);
+            match result {
+                Ok(entry) => imported.push(entry),
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(Some(imported))
+}
+
 #[tauri::command]
 async fn set_android_system_bar_theme(dark: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -136,6 +265,7 @@ pub fn run() {
             read_android_share,
             acknowledge_android_share,
             open_android_link,
+            pick_android_photos,
             set_android_system_bar_theme,
             crate::get_default_memos_dir,
             crate::list_local_memo_files,
@@ -171,6 +301,8 @@ pub fn run() {
             crate::cloudflare_sync::verify_cloudflare_credentials,
             crate::cloudflare_sync::upload_pending_cloudflare_changes,
             crate::cloudflare_sync::pull_cloudflare_changes,
+            crate::footprint_net::expand_map_short_url,
+            crate::footprint_net::search_amap_poi,
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 Plan 安卓应用");

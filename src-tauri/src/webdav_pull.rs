@@ -313,17 +313,9 @@ pub async fn pull_webdav_changes(
         let photos = crate::photo_store::photo_root(&app)?;
         let mut seen = HashSet::new();
         for event in &downloaded {
-            if matches!(event["kind"].as_str(), Some("plan" | "memo")) && event["operation"] == "put" {
-                if event["kind"] == "plan" || event["value"].get("photoIds").is_some() {
-                    for id in event["value"]["photoIds"]
-                        .as_array()
-                        .ok_or("照片列表无效")?
-                    {
-                        let id = id.as_str().ok_or("照片 ID 无效")?;
-                        if seen.insert(id.to_string()) {
-                            crate::webdav_photos::download_original(&mut client, &photos, id)?;
-                        }
-                    }
+            for id in sync_queue::event_photo_ids(event)? {
+                if seen.insert(id.to_string()) {
+                    crate::webdav_photos::download_original(&mut client, &photos, id)?;
                 }
             }
         }

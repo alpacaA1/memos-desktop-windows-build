@@ -50,6 +50,17 @@ function VersionPreview({ version }: { version: SyncChange }) {
       <small>{plan.completed ? '回忆' : '心动'} · {plan.completedDate || plan.plannedDate || plan.eventDate || '未定日期'} · {{ undecided: '同行未定', solo: '一个人', together: '一起' }[plan.companion]}</small>
       {!!plan.photoIds.length && <div className="record-version-photos">{plan.photoIds.map((id) => <RecordPhoto key={id} id={id} />)}</div>}</>
   }
+  if (version.kind === 'place') {
+    const place = value as SyncRecord['place']
+    return <><strong>{place.name}</strong>{place.note && <p className="record-version-text">{place.note}</p>}
+      <small>{place.area || place.city} · {place.lat.toFixed(5)}, {place.lng.toFixed(5)}</small></>
+  }
+  if (version.kind === 'visit') {
+    const visit = value as SyncRecord['visit']
+    return <>{visit.text && <p className="record-version-text">{visit.text}</p>}
+      <small>{visit.date} · {{ undecided: '同行未定', solo: '一个人', together: '一起' }[visit.companion]}</small>
+      {!!visit.photoIds.length && <div className="record-version-photos">{visit.photoIds.map((id) => <RecordPhoto key={id} id={id} />)}</div>}</>
+  }
   const tag = value as SyncRecord['tag']
   return <p><span className="record-tag-color" style={{ background: `hsl(${tag.hue} 65% 60%)` }} />{tag.name}</p>
 }

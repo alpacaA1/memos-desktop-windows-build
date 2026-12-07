@@ -16,6 +16,7 @@ interface PlanInterfaceProps {
   query: string
   initialPlanId?: string | null
   onOpenTodo?: (id: string) => void
+  onCheckinPlan?: (plan: PlanItem) => void
   onMessage: (message: string) => void
 }
 
@@ -110,7 +111,7 @@ function Photo({ id, alt, className = '', preview = false }: { id: string; alt: 
     </div>
 }
 
-export function PlanInterface({ query, onMessage, initialPlanId, onOpenTodo }: PlanInterfaceProps) {
+export function PlanInterface({ query, onMessage, initialPlanId, onOpenTodo, onCheckinPlan }: PlanInterfaceProps) {
   const [items, setItems] = useState<PlanItem[]>([])
   const [tags, setTags] = useState<PlanTag[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(initialPlanId || null)
@@ -495,6 +496,9 @@ export function PlanInterface({ query, onMessage, initialPlanId, onOpenTodo }: P
           <h1>{selected.title}</h1>
           <div className="plan-inline-actions">
             <button type="button" onClick={startEdit}>编辑</button>
+            {onCheckinPlan && (
+              <button type="button" onClick={() => onCheckinPlan(selected)}>去过了，打个卡</button>
+            )}
             <button type="button" className={selected.completed ? undefined : 'plan-mark-complete'} onClick={() => { void setCompleted(!selected.completed) }} disabled={busy}>
               {selected.completed ? '移回心动' : '✓ 收进回忆'}
             </button>

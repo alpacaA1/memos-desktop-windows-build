@@ -34,6 +34,25 @@ async function selectBackup() {
   await act(async()=>button('校验并预览').click())
 }
 
+it('opens release notes as a read-only settings page and restores the form when leaving it', async () => {
+  const releaseNotes = button('发布说明')
+  await act(async () => releaseNotes.click())
+
+  expect(releaseNotes.getAttribute('aria-current')).toBe('page')
+  const panel = container.querySelector('.main-settings-release-notes')!
+  const versions = [...panel.querySelectorAll('h2')].map((heading) => heading.textContent ?? '')
+  expect(versions).toContain('v0.2.34')
+  expect(versions).toEqual([...versions].sort((a, b) => b.localeCompare(a, 'en', { numeric: true })))
+  expect(panel.textContent).toContain('Windows 检查更新')
+  expect(container.querySelector<HTMLFormElement>('#main-settings-form')!.hidden).toBe(true)
+  expect(container.querySelector<HTMLElement>('.main-settings-footer')!.hidden).toBe(true)
+
+  await act(async () => button('通用').click())
+  expect(container.querySelector('.main-settings-release-notes')).toBeNull()
+  expect(container.querySelector<HTMLFormElement>('#main-settings-form')!.hidden).toBe(false)
+  expect(container.querySelector<HTMLElement>('.main-settings-footer')!.hidden).toBe(false)
+})
+
 describe('Windows version check', () => {
   beforeEach(async () => {
     vi.spyOn(platform, 'isWindowsDesktop').mockReturnValue(true)
@@ -426,6 +445,47 @@ describe('memo typography settings', () => {
       expect(mocks.message).toHaveBeenCalledWith('打字机模式：已开启')
     } finally {
       window.removeEventListener('memos_typewriter_mode_changed', onChanged)
+    }
+  })
+
+  it('tests Amap Web Service Key connectivity from general settings and reports status', async () => {
+    const originalFetch = globalThis.fetch
+    try {
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          status: '1',
+          pois: [
+            { id: 'B01', name: '苏州博物馆', address: '东北街204号', adname: '姑苏区', location: '120.6323,31.3210' },
+          ],
+        }),
+      })) as unknown as typeof fetch
+
+      const keyInput = container.querySelector<HTMLInputElement>('#settings-amap-key')!
+      const testBtn = button('测试连接')
+      expect(testBtn.disabled).toBe(true)
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keyInput, 'amapTestKey123')
+        keyInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(button('测试连接').disabled).toBe(false)
+
+      await act(async () => button('测试连接').click())
+      const status = container.querySelector('[aria-label="高德连接测试状态"]')
+      expect(status?.textContent).toContain('连接正常')
+      expect(status?.textContent).toContain('苏州博物馆')
+      expect(mocks.message).toHaveBeenCalledWith('高德连接测试通过')
+
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ status: '0', info: 'INVALID_USER_KEY', infocode: '10001' }),
+      })) as unknown as typeof fetch
+
+      await act(async () => button('测试连接').click())
+      expect(container.querySelector('[aria-label="高德连接测试状态"]')?.textContent).toContain('Key 无效')
+    } finally {
+      globalThis.fetch = originalFetch
     }
   })
 })

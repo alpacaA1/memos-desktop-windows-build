@@ -3,7 +3,7 @@ import { getAllRecordLists } from './local-record-store'
 import { getPlanItems, getPlanTags, getSavedMemos, getTodoItems } from './settings'
 import { getPlanPhoto, listPlanPhotos, type PlanPhotoInfo } from './plan-photos'
 import { usesNativeRecordStore } from './storage-adapter'
-import type { PlanItem, PlanTag, SavedMemoEntry, TodoItem } from './types'
+import type { PlaceItem, PlanItem, PlanTag, SavedMemoEntry, TodoItem, VisitItem } from './types'
 
 const PHOTO_CHUNK_BYTES = 256 * 1024
 
@@ -18,6 +18,8 @@ export interface BackupRecords {
   todoItems: TodoItem[]
   planItems: PlanItem[]
   planTags: PlanTag[]
+  placeItems?: PlaceItem[]
+  visitItems?: VisitItem[]
   photos: PlanPhotoInfo[]
 }
 
@@ -37,7 +39,15 @@ export interface LocalDataInventory {
 async function readRecords(): Promise<BackupRecords> {
   if (usesNativeRecordStore()) {
     const [records, photos] = await Promise.all([getAllRecordLists(), listPlanPhotos()])
-    return { ...records, photos }
+    return {
+      savedMemos: records.savedMemos,
+      todoItems: records.todoItems,
+      planItems: records.planItems,
+      planTags: records.planTags,
+      ...(records.placeItems.length ? { placeItems: records.placeItems } : {}),
+      ...(records.visitItems.length ? { visitItems: records.visitItems } : {}),
+      photos,
+    }
   }
   const [savedMemos, todoItems, planItems, planTags, photos] = await Promise.all([
     getSavedMemos(), getTodoItems(), getPlanItems(), getPlanTags(), listPlanPhotos(),
@@ -52,6 +62,7 @@ function summarize(records: BackupRecords, markdown: LocalMemoFileInfo[]): Local
     ...new Set([
       ...records.planItems.flatMap((item) => item.photoIds || []),
       ...records.savedMemos.flatMap((item) => item.photoIds || []),
+      ...(records.visitItems || []).flatMap((item) => item.photoIds || []),
     ]),
   ].filter((id) => !photoIds.has(id))
   return {

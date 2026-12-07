@@ -1,13 +1,14 @@
 import {
   computeTextStatistics,
-  INLINE_TOKEN_REGEX,
   isSafeMarkdownHref,
   isSafeMarkdownImageSrc,
+  parseInlineMarkdown,
   parseMarkdownBlocks,
   parseMemoPhotoUri,
   tokenizeCode,
   type CalloutKind,
   type MarkdownBlock,
+  type MarkdownInlineToken,
 } from './markdown-render'
 import { extractMemoPhotoIds, formatMemo, sanitizeExportSegment } from './memo-format'
 import { parseMemoLinkUri } from './memo-references'
@@ -156,6 +157,9 @@ function escapeHtml(text: string): string {
 
 function stripInlineSyntax(text: string): string {
   return text
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<mark(?:\s[^>\n]*)?>((?:(?!<\/?mark(?:\s[^>\n]*)?>)[^\n])+)<\/mark\s*>/gi, '$1')
+    .replace(/<del(?:\s[^>\n]*)?>((?:(?!<\/?del(?:\s[^>\n]*)?>)[^\n])+)<\/del\s*>/gi, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
@@ -164,6 +168,7 @@ function stripInlineSyntax(text: string): string {
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')
     .replace(/==([^=]+)==/g, '$1')
+    .replace(/\s+/g, ' ')
     .trim()
 }
 
@@ -216,66 +221,75 @@ function collectTocHeadings(blocks: MarkdownBlock[]): TocHeading[] {
   return allHeadings
 }
 
+function renderInlineTokensHtml(
+  tokens: MarkdownInlineToken[],
+  photoDataUrls: Record<string, string>,
+  resolveMemoTitle?: (href: string) => string | null,
+): string {
+  let result = ''
+  for (const token of tokens) {
+    switch (token.type) {
+      case 'text':
+        result += escapeHtml(token.text)
+        break
+      case 'code':
+        result += `<code class="inline-code">${escapeHtml(token.code)}</code>`
+        break
+      case 'image': {
+        const alt = escapeHtml(token.alt || '配图')
+        const photoId = parseMemoPhotoUri(token.src)
+        if (photoId) {
+          const dataUrl = photoDataUrls[photoId]
+          if (dataUrl) {
+            result += `<figure class="memo-figure"><img src="${dataUrl}" alt="${alt}" />${token.alt ? `<figcaption>${alt}</figcaption>` : ''}</figure>`
+          } else {
+            result += `<div class="memo-image-placeholder">本地图片：${alt}</div>`
+          }
+        } else if (isSafeMarkdownImageSrc(token.src)) {
+          result += `<figure class="memo-figure"><img src="${encodeURI(token.src)}" alt="${alt}" referrerpolicy="no-referrer" />${token.alt ? `<figcaption>${alt}</figcaption>` : ''}</figure>`
+        }
+        break
+      }
+      case 'link': {
+        if (parseMemoLinkUri(token.href)) {
+          const resolvedTitle = resolveMemoTitle?.(token.href) || token.label
+          result += `<span class="memo-ref-pill">${escapeHtml(resolvedTitle)}</span>`
+        } else if (isSafeMarkdownHref(token.href)) {
+          result += `<a href="${encodeURI(token.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(token.label)}</a>`
+        } else {
+          result += escapeHtml(token.label)
+        }
+        break
+      }
+      case 'br':
+        result += '<br />'
+        break
+      case 'bold-italic':
+        result += `<strong><em>${renderInlineTokensHtml(token.children, photoDataUrls, resolveMemoTitle)}</em></strong>`
+        break
+      case 'bold':
+        result += `<strong>${renderInlineTokensHtml(token.children, photoDataUrls, resolveMemoTitle)}</strong>`
+        break
+      case 'italic':
+        result += `<em>${renderInlineTokensHtml(token.children, photoDataUrls, resolveMemoTitle)}</em>`
+        break
+      case 'del':
+        result += `<del>${renderInlineTokensHtml(token.children, photoDataUrls, resolveMemoTitle)}</del>`
+        break
+      case 'mark':
+        result += `<mark>${renderInlineTokensHtml(token.children, photoDataUrls, resolveMemoTitle)}</mark>`
+        break
+    }
+  }
+  return result
+}
+
 function renderInlineHtml(
   text: string,
   photoDataUrls: Record<string, string>,
   resolveMemoTitle?: (href: string) => string | null,
 ): string {
-  const inlineRegex = new RegExp(INLINE_TOKEN_REGEX.source, 'g')
-  let result = ''
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-
-  while ((match = inlineRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      result += escapeHtml(text.slice(lastIndex, match.index))
-    }
-    if (match[1] !== undefined) {
-      const code = match[1].slice(1, -1)
-      result += `<code class="inline-code">${escapeHtml(code)}</code>`
-    } else if (match[2] !== undefined) {
-      const alt = escapeHtml(match[3] || '配图')
-      const src = match[4]
-      const photoId = parseMemoPhotoUri(src)
-      if (photoId) {
-        const dataUrl = photoDataUrls[photoId]
-        if (dataUrl) {
-          result += `<figure class="memo-figure"><img src="${dataUrl}" alt="${alt}" />${match[3] ? `<figcaption>${alt}</figcaption>` : ''}</figure>`
-        } else {
-          result += `<div class="memo-image-placeholder">本地图片：${alt}</div>`
-        }
-      } else if (isSafeMarkdownImageSrc(src)) {
-        result += `<figure class="memo-figure"><img src="${encodeURI(src)}" alt="${alt}" referrerpolicy="no-referrer" />${match[3] ? `<figcaption>${alt}</figcaption>` : ''}</figure>`
-      }
-    } else if (match[5] !== undefined) {
-      const linkText = match[6]
-      const href = match[7]
-      if (parseMemoLinkUri(href)) {
-        const resolvedTitle = resolveMemoTitle?.(href) || linkText
-        result += `<span class="memo-ref-pill">${escapeHtml(resolvedTitle)}</span>`
-      } else if (isSafeMarkdownHref(href)) {
-        result += `<a href="${encodeURI(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(linkText)}</a>`
-      } else {
-        result += escapeHtml(linkText)
-      }
-    } else if (match[8] !== undefined) {
-      result += `<strong><em>${escapeHtml(match[9])}</em></strong>`
-    } else if (match[10] !== undefined) {
-      result += `<strong>${escapeHtml(match[11])}</strong>`
-    } else if (match[12] !== undefined) {
-      result += `<em>${escapeHtml(match[13])}</em>`
-    } else if (match[14] !== undefined) {
-      result += `<del>${escapeHtml(match[15])}</del>`
-    } else if (match[16] !== undefined) {
-      result += `<mark>${escapeHtml(match[17])}</mark>`
-    }
-    lastIndex = inlineRegex.lastIndex
-  }
-
-  if (lastIndex < text.length) {
-    result += escapeHtml(text.slice(lastIndex))
-  }
-  return result
+  return renderInlineTokensHtml(parseInlineMarkdown(text), photoDataUrls, resolveMemoTitle)
 }
 
 function renderCodeBlockHtml(code: string, language: string): string {

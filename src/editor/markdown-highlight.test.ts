@@ -41,4 +41,25 @@ describe('markdown-highlight', () => {
     expect(segments).toContainEqual({ text: '==a = b==', kind: 'mark' })
     expect(segments.filter((seg) => seg.kind === 'mark')).toHaveLength(2)
   })
+
+  it('highlights <mark>, <del>, and <br> with muted tag markers and exact 1:1 character alignment', () => {
+    const source = [
+      '1. <mark>第一段</mark><mark>第二段</mark>',
+      '2. <del>旧方案</del> ~~删除~~ <br/> `<mark>源码</mark>`',
+      '> 注意：<mark>联调基准为 90 秒</mark>',
+    ].join('\n')
+    const segments = tokenizeMarkdownHighlight(source)
+    expect(segments.map((seg) => seg.text).join('')).toBe(source)
+    expect(segments).toContainEqual({ text: '<mark>', kind: 'marker' })
+    expect(segments).toContainEqual({ text: '第一段', kind: 'mark' })
+    expect(segments).toContainEqual({ text: '第二段', kind: 'mark' })
+    expect(segments).toContainEqual({ text: '</mark>', kind: 'marker' })
+    expect(segments).toContainEqual({ text: '<del>', kind: 'marker' })
+    expect(segments).toContainEqual({ text: '旧方案', kind: 'del' })
+    expect(segments).toContainEqual({ text: '~~删除~~', kind: 'del' })
+    expect(segments).toContainEqual({ text: '<br/>', kind: 'marker' })
+    expect(segments).toContainEqual({ text: '`<mark>源码</mark>`', kind: 'inline-code' })
+    expect(segments).toContainEqual({ text: '注意：', kind: 'quote' })
+    expect(segments).toContainEqual({ text: '联调基准为 90 秒', kind: 'mark' })
+  })
 })

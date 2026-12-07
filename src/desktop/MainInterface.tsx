@@ -46,6 +46,7 @@ import type {
   MemoSortField,
   MemoSortPreference,
   MemoTypographyPreferences,
+  PlanItem,
   SavedMemoEntry,
 } from '../shared/types'
 import {
@@ -89,6 +90,7 @@ import {
 } from '../shared/memo-references'
 import { TodoInterface } from './TodoInterface'
 import { PlanInterface } from './PlanInterface'
+import { FootprintInterface } from './FootprintInterface'
 import { SettingsInterface } from './SettingsInterface'
 import { ReturnApp } from './ReturnApp'
 import { DeleteConfirmation } from './DeleteConfirmation'
@@ -99,7 +101,7 @@ import { RecordTools, type RecordToolMode } from './RecordTools'
 import type { SearchEntry } from '../shared/record-tools'
 import { SyncStatus } from './SyncStatus'
 
-type Section = 'Memo' | 'Todo' | 'Plan'
+type Section = 'Memo' | 'Todo' | 'Plan' | '足迹'
 type Destination = Section | 'Return' | 'Records'
 const UNCATEGORIZED_FOLDER = Symbol('uncategorized folder')
 type MemoFolderFilter = string | typeof UNCATEGORIZED_FOLDER
@@ -211,6 +213,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const [section, setSection] = useState<Section>('Memo')
   const [targetTodoId, setTargetTodoId] = useState<string | null>(null)
   const [targetPlanId, setTargetPlanId] = useState<string | null>(null)
+  const [pendingPlanForFootprint, setPendingPlanForFootprint] = useState<PlanItem | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [settingsSection, setSettingsSection] = useState<'general' | 'sync'>('general')
   const [showReturn, setShowReturn] = useState(initialPage === 'return')
@@ -405,6 +408,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const [markdownRetries, setMarkdownRetries] = useState<SavedMemoEntry[]>([])
   const [todoQuery, setTodoQuery] = useState('')
   const [planQuery, setPlanQuery] = useState('')
+  const [footprintQuery, setFootprintQuery] = useState('')
   const [searchExpanded, setSearchExpanded] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [message, setMessage] = useState('')
@@ -2932,7 +2936,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
           else { setSettingsSection('sync'); setRecordTool(null); setShowReturn(false); setShowSettings(true) }
         }} />
         <nav className="main-section-switch" aria-label="主界面模块">
-          {(['Memo', 'Todo', 'Plan'] as const).map((item) => (
+          {(['Memo', 'Todo', 'Plan', '足迹'] as const).map((item) => (
             <button key={item} type="button" disabled={navigationBusy} className={!showSettings && !showReturn && !recordTool && section === item ? 'is-selected' : ''}
               aria-current={!showSettings && !showReturn && !recordTool && section === item ? 'page' : undefined} onClick={() => leaveSettings(item)}><span>{item}</span></button>
           ))}
@@ -2942,7 +2946,9 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
             ? { value: query, disabled: navigationBusy, label: '搜索 Memo', onChange: (value: string) => { setQuery(value); setSelectedPath(null) } }
             : section === 'Todo'
               ? { value: todoQuery, disabled: navigationBusy, label: '搜索 Todo', onChange: setTodoQuery }
-              : { value: planQuery, disabled: false, label: '搜索 Plan', onChange: setPlanQuery }
+              : section === 'Plan'
+                ? { value: planQuery, disabled: false, label: '搜索 Plan', onChange: setPlanQuery }
+                : { value: footprintQuery, disabled: false, label: '搜索足迹', onChange: setFootprintQuery }
           const expanded = searchExpanded || searchConfig.value.length > 0
           const expandAndFocusSearch = () => {
             if (searchConfig.disabled) return
@@ -4745,9 +4751,21 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       ) : section === 'Todo' ? <TodoInterface key={`${targetTodoId || 'todo'}-${searchNavigation}`} query={todoQuery} onMessage={flash} initialTodoId={targetTodoId} onBusyChange={setRecordToolsBusy} onOpenPlan={(id) => {
           setTargetPlanId(id); setTargetTodoId(null); setPlanQuery(''); setSection('Plan')
         }} />
-        : <PlanInterface key={`${targetPlanId || 'plan'}-${searchNavigation}`} query={planQuery} onMessage={flash} initialPlanId={targetPlanId} onOpenTodo={(id) => {
+        : section === 'Plan' ? <PlanInterface key={`${targetPlanId || 'plan'}-${searchNavigation}`} query={planQuery} onMessage={flash} initialPlanId={targetPlanId} onOpenTodo={(id) => {
           setTargetTodoId(id); setTargetPlanId(null); setTodoQuery(''); setSection('Todo')
-        }} />}
+        }} onCheckinPlan={(plan) => {
+          setPendingPlanForFootprint(plan); setTargetPlanId(null); setSection('足迹')
+        }} />
+        : <FootprintInterface
+          query={footprintQuery}
+          onMessage={flash}
+          onBusyChange={setRecordToolsBusy}
+          initialPlanToCheckin={pendingPlanForFootprint}
+          onConsumePlanCheckin={() => setPendingPlanForFootprint(null)}
+          onOpenPlan={(id) => {
+            setTargetPlanId(id); setTargetTodoId(null); setPlanQuery(''); setSection('Plan')
+          }}
+        />}
       {section === 'Memo' && memoContextMenu && (() => {
         const targetMemo = memos.find((memo) => memo.path === memoContextMenu.path)
         const currentMemoFolder = targetMemo?.folder ? normalizeMemoFolderName(targetMemo.folder) : undefined

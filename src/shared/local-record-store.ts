@@ -2,17 +2,29 @@ import { invoke } from '@tauri-apps/api/core'
 import { storage, usesNativeRecordStore } from './storage-adapter'
 import { createBackupFromReader, type BackupRecords } from './local-backup'
 import { arePlanPhotosMigrated, listPlanPhotos, migratePlanPhotosFromBackup } from './plan-photos'
-import { parseSyncChange, projectSyncJournal, type SyncChange, type SyncRecord, type SyncRecordKind } from './sync-journal'
+import { parseSyncChange, projectSyncJournal, type JournalChange, type SyncRecord, type SyncRecordKind } from './sync-journal'
 import type { LocalSyncDraft } from './local-sync-queue'
 import { journalHistory, type RecordHistory, type RecordConflict } from './record-tools'
 
 export const RECORD_STORAGE_KEYS = {
-  memo: 'memos_saved_list', todo: 'memos_todo_items', plan: 'memos_plan_items', tag: 'memos_plan_tags',
+  memo: 'memos_saved_list',
+  todo: 'memos_todo_items',
+  plan: 'memos_plan_items',
+  tag: 'memos_plan_tags',
+  place: 'memos_place_items',
+  visit: 'memos_visit_items',
 } as const
 
-interface StoreView { initialized: boolean; sequence: number; remoteCount?: number; changes: SyncChange[] }
+const LEGACY_RECORD_KEYS = [
+  RECORD_STORAGE_KEYS.memo,
+  RECORD_STORAGE_KEYS.todo,
+  RECORD_STORAGE_KEYS.plan,
+  RECORD_STORAGE_KEYS.tag,
+] as const
+
+interface StoreView { initialized: boolean; sequence: number; remoteCount?: number; changes: JournalChange[] }
 interface StoreCommit { committed: boolean; view: StoreView }
-type LegacyRecords = Pick<BackupRecords, 'savedMemos' | 'todoItems' | 'planItems' | 'planTags'>
+type LegacyRecords = Pick<BackupRecords, 'savedMemos' | 'todoItems' | 'planItems' | 'planTags' | 'placeItems' | 'visitItems'>
 interface IdMapping { kind: SyncRecordKind; index: number; from: string | null; to: string }
 
 let operations: Promise<unknown> = Promise.resolve()
@@ -23,24 +35,33 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
 }
 
 async function readLegacyRecords(): Promise<LegacyRecords> {
-  // Read all four keys together. This also works with the extension's storage adapter.
-  const result = await storage.get(Object.values(RECORD_STORAGE_KEYS))
-  const arrays = Object.values(RECORD_STORAGE_KEYS).map((key) => result[key] ?? [])
+  // Read all four legacy keys together. This also works with the extension's storage adapter.
+  const result = await storage.get([...LEGACY_RECORD_KEYS])
+  const arrays = LEGACY_RECORD_KEYS.map((key) => result[key] ?? [])
   if (arrays.some((value) => !Array.isArray(value))) throw new Error('旧数据列表格式无效，迁移已停止')
   return { savedMemos: arrays[0], todoItems: arrays[1], planItems: arrays[2], planTags: arrays[3] }
 }
 
 export function prepareLegacyMigration(records: LegacyRecords): { drafts: LocalSyncDraft[]; idMappings: IdMapping[] } {
-  const source = { memo: records.savedMemos, todo: records.todoItems, plan: records.planItems, tag: records.planTags }
+  const source: Partial<Record<SyncRecordKind, Array<{ id?: string }>>> = {
+    memo: records.savedMemos,
+    todo: records.todoItems,
+    plan: records.planItems,
+    tag: records.planTags,
+    ...(records.placeItems?.length ? { place: records.placeItems } : {}),
+    ...(records.visitItems?.length ? { visit: records.visitItems } : {}),
+  }
+  const activeKinds = Object.keys(source) as SyncRecordKind[]
   const safe = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(id) && id !== '.' && id !== '..'
   const mapping = new Map<SyncRecordKind, Map<string, string>>()
   const idMappings: IdMapping[] = []
   const ids = new Map<SyncRecordKind, string[]>()
-  for (const kind of Object.keys(source) as SyncRecordKind[]) {
+  for (const kind of activeKinds) {
+    const items = source[kind]!
     const seen = new Set<string>()
-    const reserved = new Set(source[kind].map((item) => item?.id).filter(safe))
+    const reserved = new Set(items.map((item) => item?.id).filter(safe))
     const remap = new Map<string, string>()
-    const nextIds = source[kind].map((item, index) => {
+    const nextIds = items.map((item, index) => {
       if (!item || typeof item !== 'object') throw new Error('旧记录格式无效，迁移已停止')
       const oldId = item.id
       if (oldId !== undefined && typeof oldId !== 'string') throw new Error('旧记录 ID 格式无效，迁移已停止')
@@ -62,8 +83,8 @@ export function prepareLegacyMigration(records: LegacyRecords): { drafts: LocalS
   }
   const paths = new Set<string>()
   const drafts: LocalSyncDraft[] = []
-  for (const kind of Object.keys(source) as SyncRecordKind[]) {
-    source[kind].forEach((item, index) => {
+  for (const kind of activeKinds) {
+    source[kind]!.forEach((item, index) => {
       const recordId = ids.get(kind)![index]
       const value = { ...item, id: recordId } as SyncRecord[SyncRecordKind]
       if (kind === 'memo') {
@@ -72,10 +93,18 @@ export function prepareLegacyMigration(records: LegacyRecords): { drafts: LocalS
         paths.add(memo.path)
       } else if (kind === 'plan') {
         const plan = value as SyncRecord['plan']
-        plan.tagIds = (plan.tagIds || []).map((id) => mapping.get('tag')!.get(id) ?? id)
+        plan.tagIds = (plan.tagIds || []).map((id) => mapping.get('tag')?.get(id) ?? id)
       } else if (kind === 'todo') {
         const todo = value as SyncRecord['todo']
-        if (todo.planId) todo.planId = mapping.get('plan')!.get(todo.planId) ?? todo.planId
+        if (todo.planId) todo.planId = mapping.get('plan')?.get(todo.planId) ?? todo.planId
+      } else if (kind === 'place') {
+        const place = value as SyncRecord['place']
+        place.tagIds = (place.tagIds || []).map((id) => mapping.get('tag')?.get(id) ?? id)
+        if (place.mergedInto) place.mergedInto = mapping.get('place')?.get(place.mergedInto) ?? place.mergedInto
+      } else if (kind === 'visit') {
+        const visit = value as SyncRecord['visit']
+        visit.placeId = mapping.get('place')?.get(visit.placeId) ?? visit.placeId
+        if (visit.planId) visit.planId = mapping.get('plan')?.get(visit.planId) ?? visit.planId
       }
       const draft = { kind, recordId, parents: [], operation: 'put', value } as LocalSyncDraft
       parseSyncChange({ ...draft, version: 1, changeId: 'validation', deviceId: 'validation', sequence: 1 })
@@ -150,7 +179,7 @@ function listFromView<K extends SyncRecordKind>(view: StoreView, kind: K): SyncR
     for (const event of view.changes) if (event.kind === kind && !first.has(event.recordId)) first.set(event.recordId, event.sequence)
     return list.sort((a, b) => (first.get(a.id) ?? 0) - (first.get(b.id) ?? 0))
   }
-  const time = (item: SyncRecord[K]) => kind === 'memo' ? (item as SyncRecord['memo']).savedAt : (item as SyncRecord['todo'] | SyncRecord['plan']).createdAt
+  const time = (item: SyncRecord[K]) => kind === 'memo' ? (item as SyncRecord['memo']).savedAt : (item as SyncRecord['todo'] | SyncRecord['plan'] | SyncRecord['place'] | SyncRecord['visit']).createdAt
   return list.sort((a, b) => time(b).localeCompare(time(a)))
 }
 
@@ -159,12 +188,14 @@ export async function getAllRecordLists(): Promise<{
   todoItems: SyncRecord['todo'][]
   planItems: SyncRecord['plan'][]
   planTags: SyncRecord['tag'][]
+  placeItems: SyncRecord['place'][]
+  visitItems: SyncRecord['visit'][]
 }> {
   if (!usesNativeRecordStore()) {
-    const [savedMemos, todoItems, planItems, planTags] = await Promise.all([
-      getRecordList('memo'), getRecordList('todo'), getRecordList('plan'), getRecordList('tag'),
+    const [savedMemos, todoItems, planItems, planTags, placeItems, visitItems] = await Promise.all([
+      getRecordList('memo'), getRecordList('todo'), getRecordList('plan'), getRecordList('tag'), getRecordList('place'), getRecordList('visit'),
     ])
-    return { savedMemos, todoItems, planItems, planTags }
+    return { savedMemos, todoItems, planItems, planTags, placeItems, visitItems }
   }
   return serial(async () => {
     const view = await readyView()
@@ -173,6 +204,8 @@ export async function getAllRecordLists(): Promise<{
       todoItems: listFromView(view, 'todo'),
       planItems: listFromView(view, 'plan'),
       planTags: listFromView(view, 'tag'),
+      placeItems: listFromView(view, 'place'),
+      visitItems: listFromView(view, 'visit'),
     }
   })
 }
@@ -221,16 +254,20 @@ export async function getMobileRecordBundle(): Promise<{
   planItems: SyncRecord['plan'][]
   planTags: SyncRecord['tag'][]
   savedMemos: SyncRecord['memo'][]
+  placeItems: SyncRecord['place'][]
+  visitItems: SyncRecord['visit'][]
   conflicts: RecordConflict[]
 }> {
   if (!usesNativeRecordStore()) {
-    const [planItems, planTags, savedMemos, conflicts] = await Promise.all([
+    const [planItems, planTags, savedMemos, placeItems, visitItems, conflicts] = await Promise.all([
       getRecordList('plan'),
       getRecordList('tag'),
       getRecordList('memo'),
+      getRecordList('place'),
+      getRecordList('visit'),
       getRecordConflicts(),
     ])
-    return { planItems, planTags, savedMemos, conflicts }
+    return { planItems, planTags, savedMemos, placeItems, visitItems, conflicts }
   }
   return serial(async () => {
     const view = await readyView()
@@ -241,6 +278,8 @@ export async function getMobileRecordBundle(): Promise<{
       planItems: listFromView(view, 'plan'),
       planTags: listFromView(view, 'tag'),
       savedMemos: listFromView(view, 'memo'),
+      placeItems: listFromView(view, 'place'),
+      visitItems: listFromView(view, 'visit'),
       conflicts,
     }
   })
@@ -373,6 +412,65 @@ export function mutateRecordList<K extends SyncRecordKind, R>(
       if (response.committed) {
         // Best-effort notification to the other webview; the journal remains authoritative.
         try { localStorage.setItem('memos_record_revision', String(view.sequence)) } catch { /* Cache quota cannot undo a committed save. */ }
+        window.dispatchEvent(new Event('memos_local_record_changed'))
+        return next.result
+      }
+    }
+    throw new Error('其他窗口正在连续保存，请重试')
+  })
+}
+
+/** Atomically mutate multiple record kinds (e.g. place + visit) in one journal transaction. */
+export function mutateRecordLists<K extends SyncRecordKind, R>(
+  kinds: readonly K[],
+  mutate: (lists: { [P in K]: SyncRecord[P][] }) => { lists: { [P in K]: SyncRecord[P][] }; result: R },
+): Promise<R> {
+  return serial(async () => {
+    if (!usesNativeRecordStore()) {
+      const entries = await Promise.all(kinds.map(async (kind) => [kind, await getRecordList(kind)] as const))
+      const current = Object.fromEntries(entries) as { [P in K]: SyncRecord[P][] }
+      const next = mutate(structuredClone(current))
+      const payload: Record<string, unknown> = {}
+      for (const kind of kinds) payload[RECORD_STORAGE_KEYS[kind]] = next.lists[kind]
+      await storage.set(payload)
+      return next.result
+    }
+    let view = await readyView()
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const current = Object.fromEntries(kinds.map((kind) => [kind, listFromView(view, kind)])) as { [P in K]: SyncRecord[P][] }
+      const next = mutate(structuredClone(current))
+      const allHistory = journalHistory(view.changes)
+      const allProjected = projectSyncJournal(view.changes).records
+      const drafts: LocalSyncDraft[] = []
+      for (const kind of kinds) {
+        const currentList = current[kind]
+        const nextList = next.lists[kind]
+        const byId = new Map(currentList.map((item) => [item.id, item]))
+        const nextIds = new Set<string>()
+        const history = allHistory.filter((record) => record.kind === kind)
+        const heads = new Map(history.map((record) => [record.recordId, record.heads]))
+        const blocked = new Set(history.filter((record) => record.conflicted).map((record) => record.recordId))
+        const conflictCopies = new Set(allProjected.filter((record) => record.kind === kind && record.conflictOf).map((record) => record.recordId))
+        for (const value of nextList) {
+          if (nextIds.has(value.id)) throw new Error('记录 ID 重复')
+          nextIds.add(value.id)
+          if (JSON.stringify(byId.get(value.id)) === JSON.stringify(value)) continue
+          if (blocked.has(value.id) || conflictCopies.has(value.id)) throw new Error('这条记录有同步冲突，请先在冲突处理中选择版本')
+          drafts.push({ kind, recordId: value.id, parents: heads.get(value.id) || [], operation: 'put', value } as LocalSyncDraft)
+        }
+        for (const item of currentList) if (!nextIds.has(item.id)) {
+          if (blocked.has(item.id) || conflictCopies.has(item.id)) throw new Error('这条记录有同步冲突，请先在冲突处理中选择版本')
+          drafts.push({ kind, recordId: item.id, parents: heads.get(item.id) || [], operation: 'delete' } as LocalSyncDraft)
+        }
+      }
+      for (const draft of drafts) parseSyncChange({ ...draft, version: 1, changeId: 'validation', deviceId: 'validation', sequence: 1 })
+      if (!drafts.length) return next.result
+      const response = await invoke<StoreCommit>('commit_local_record_changes', {
+        expectedSequence: view.sequence, proposedDeviceId: crypto.randomUUID(), drafts,
+      })
+      view = parseView(response.view)
+      if (response.committed) {
+        try { localStorage.setItem('memos_record_revision', String(view.sequence)) } catch { /* Journal is authoritative. */ }
         window.dispatchEvent(new Event('memos_local_record_changed'))
         return next.result
       }

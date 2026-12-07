@@ -140,21 +140,14 @@ pub(crate) fn validate_event(event: &serde_json::Value) -> Result<(String, u64),
     }
     let draft: SyncDraft =
         serde_json::from_value(event.clone()).map_err(|error| error.to_string())?;
-    sync_queue::validate_draft(&draft)?;
+    sync_queue::validate_journal_draft(&draft)?;
     Ok((device.into(), sequence))
 }
 
 fn check_remote_photos(event: &serde_json::Value, photo_root: Option<&Path>) -> Result<(), String> {
-    if matches!(event["kind"].as_str(), Some("plan" | "memo")) && event["operation"] == "put" {
-        if event["kind"] == "plan" || event["value"].get("photoIds").is_some() {
-            for id in event["value"]["photoIds"]
-                .as_array()
-                .ok_or("照片列表无效")?
-            {
-                let root = photo_root.ok_or("远端记录的原图尚未下载")?;
-                photo_store::original_bytes_at(root, id.as_str().ok_or("照片 ID 无效")?)?;
-            }
-        }
+    for id in sync_queue::event_photo_ids(event)? {
+        let root = photo_root.ok_or("远端记录的原图尚未下载")?;
+        photo_store::original_bytes_at(root, id)?;
     }
     Ok(())
 }

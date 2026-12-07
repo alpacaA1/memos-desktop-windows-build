@@ -22,4 +22,5 @@ void start().catch((error) => {
 const viewport = window.visualViewport
 function resizeViewport() { document.documentElement.style.setProperty('--mobile-height', `${viewport?.height || window.innerHeight}px`) }
 viewport?.addEventListener('resize', resizeViewport)
+window.addEventListener('resize', resizeViewport)
 resizeViewport()

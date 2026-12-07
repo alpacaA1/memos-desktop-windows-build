@@ -104,6 +104,96 @@ async function transact<T>(
 
 export const MEMO_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 export const MEMO_ALLOWED_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+const PHOTO_IN_MEMORY_MAX_BYTES = 64 * 1024 * 1024
+
+function inferImageMimeType(file: Pick<File, 'type' | 'name'>): string {
+  const raw = (file.type || '').trim().toLowerCase()
+  if (raw.startsWith('image/')) return raw
+  const ext = (file.name || '').split('.').pop()?.toLowerCase()
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg'
+    case 'png':
+      return 'image/png'
+    case 'webp':
+      return 'image/webp'
+    case 'gif':
+      return 'image/gif'
+    case 'heic':
+      return 'image/heic'
+    case 'heif':
+      return 'image/heif'
+    case 'avif':
+      return 'image/avif'
+    default:
+      return raw
+  }
+}
+
+function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer
+  }
+  return bytes.slice().buffer
+}
+
+async function readBlobWithFileReader(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('当前环境无法读取图片文件'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) resolve(reader.result)
+      else reject(new Error('图片读取结果无效'))
+    }
+    reader.onerror = () => reject(reader.error || new Error('图片读取失败'))
+    reader.readAsArrayBuffer(blob)
+  })
+}
+
+/**
+ * 一次性把图片 File/Blob 完整读入内存字节，避免 Android WebView 在清空 input
+ * 或跨异步 IPC 多次调用 file.slice() 读取 content:// URI 时触发 NotReadableError。
+ */
+export async function readPhotoFileBytes(file: Blob): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    try {
+      return new Uint8Array(await file.arrayBuffer())
+    } catch (primaryErr) {
+      if (typeof FileReader !== 'undefined') {
+        try {
+          return new Uint8Array(await readBlobWithFileReader(file))
+        } catch {
+          throw primaryErr
+        }
+      }
+      throw primaryErr
+    }
+  }
+  return new Uint8Array(await readBlobWithFileReader(file))
+}
+
+export interface PreparedImageFile {
+  file: File
+  bytes: Uint8Array
+  mimeType: string
+}
+
+export async function prepareImageFile(file: File): Promise<PreparedImageFile> {
+  const mimeType = inferImageMimeType(file)
+  if (!mimeType.startsWith('image/')) throw new Error('只能添加图片文件')
+  if (file.size > PHOTO_IN_MEMORY_MAX_BYTES) throw new Error('单张照片请控制在 64 MB 以内')
+  const bytes = await readPhotoFileBytes(file)
+  if (bytes.byteLength <= 0) throw new Error('图片文件为空或无法读取，请改选本地相册中的照片')
+  const stableFile = new File([toExactArrayBuffer(bytes)], file.name || 'photo', {
+    type: mimeType,
+    lastModified: file.lastModified,
+  })
+  return { file: stableFile, bytes, mimeType }
+}
 
 export function validateMemoImageFile(file: Pick<File, 'type' | 'size'>): void {
   const mime = (file.type || '').toLowerCase()
@@ -118,31 +208,41 @@ export function validateMemoImageFile(file: Pick<File, 'type' | 'size'>): void {
   }
 }
 
-export async function saveMemoImage(file: File): Promise<string> {
+export async function saveMemoImage(file: File, preloadedBytes?: Uint8Array): Promise<string> {
   validateMemoImageFile(file)
-  return savePlanPhoto(file)
+  return savePlanPhoto(file, preloadedBytes)
 }
 
-export async function savePlanPhoto(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) throw new Error('只能添加图片文件')
+export async function savePlanPhoto(file: File, preloadedBytes?: Uint8Array): Promise<string> {
+  const mimeType = inferImageMimeType(file)
+  if (!mimeType.startsWith('image/')) throw new Error('只能添加图片文件')
   const id = crypto.randomUUID()
   if (usesNativeRecordStore()) {
+    const buffered = preloadedBytes ?? (file.size <= PHOTO_IN_MEMORY_MAX_BYTES ? await readPhotoFileBytes(file) : undefined)
+    const totalSize = buffered ? buffered.byteLength : file.size
+    if (totalSize <= 0) throw new Error('图片文件为空或无法读取，请改选本地相册中的照片')
     const uploadId = crypto.randomUUID()
-    await invoke('begin_local_photo', { uploadId, photoId: id, size: file.size, mimeType: file.type })
+    await invoke('begin_local_photo', { uploadId, photoId: id, size: totalSize, mimeType })
     const checksum = createPhotoChecksum()
-    for (let offset = 0; offset < file.size; offset += PHOTO_CHUNK_BYTES) {
-      const bytes = new Uint8Array(await file.slice(offset, offset + PHOTO_CHUNK_BYTES).arrayBuffer())
+    for (let offset = 0; offset < totalSize; offset += PHOTO_CHUNK_BYTES) {
+      const end = Math.min(offset + PHOTO_CHUNK_BYTES, totalSize)
+      const bytes = buffered
+        ? buffered.subarray(offset, end)
+        : new Uint8Array(await file.slice(offset, end).arrayBuffer())
       checksum.update(bytes)
       await invoke('append_local_photo', { uploadId, offset, bytes: Array.from(bytes) })
     }
     const committed = await invoke<NativePhotoInfo>('finish_local_photo', { uploadId, checksum: checksum.digest() })
-    if (committed.id !== id || committed.size !== file.size || committed.mimeType !== file.type || committed.checksum !== checksum.digest()) {
+    if (committed.id !== id || committed.size !== totalSize || committed.mimeType !== mimeType || committed.checksum !== checksum.digest()) {
       throw new Error('照片保存后校验失败')
     }
     return id
   }
+  const storedBlob = preloadedBytes
+    ? new File([toExactArrayBuffer(preloadedBytes)], file.name || 'photo', { type: mimeType })
+    : file
   await transact<void>('readwrite', (store) => {
-    store.put({ id, blob: file } satisfies StoredPhoto)
+    store.put({ id, blob: storedBlob } satisfies StoredPhoto)
   })
   return id
 }
@@ -320,7 +420,13 @@ export async function getPlanPhotoForDisplay(id: string, preview = false): Promi
     try {
       const blob = await original()
       if (!blob) return null
-      const thumbnail = await createPreview(blob)
+      let thumbnail: Blob
+      try {
+        thumbnail = await createPreview(blob)
+      } catch {
+        // 缩略图生成失败（如高清图超 512KB 或 WebView Canvas 异常）时直接回退展示原图
+        return blob
+      }
       try {
         const checksum = await blobChecksum(thumbnail)
         await previewTransaction<void>((store) => { store.put({ key, blob: thumbnail, checksum } satisfies StoredPreview) }, 'readwrite')

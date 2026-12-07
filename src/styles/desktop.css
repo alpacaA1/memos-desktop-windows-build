@@ -382,7 +382,7 @@ html, body {
 .desktop-tag-chip.is-active {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fff;
+  color: var(--primary-foreground);
 }
 
 .desktop-history-body {

@@ -5,6 +5,7 @@ import {
   formatChineseCopy,
   isSafeMarkdownHref,
   isSafeMarkdownImageSrc,
+  parseInlineMarkdown,
   parseMarkdownBlocks,
   parseMemoPhotoUri,
   replaceAllMatches,
@@ -229,5 +230,48 @@ describe('markdown-render', () => {
   it('copies markdown as rich text using available clipboard APIs', async () => {
     const res = await copyAsRichText('# 测试\n\n正文')
     expect(typeof res).toBe('boolean')
+  })
+
+  it('supports inline <mark>, <del>, <br>, nested formatting, and excludes HTML tags from word stats', () => {
+    const tokens = parseInlineMarkdown(
+      '<mark>本次**90 秒**与`soak_ms`</mark><mark style="color:red">待确认</mark><del>旧规则</del><br/>`<mark>源码</mark>`<script>x</script>',
+    )
+    expect(tokens[0]).toEqual({
+      type: 'mark',
+      children: [
+        { type: 'text', text: '本次' },
+        { type: 'bold', children: [{ type: 'text', text: '90 秒' }] },
+        { type: 'text', text: '与' },
+        { type: 'code', code: 'soak_ms' },
+      ],
+    })
+    expect(tokens[1]).toEqual({
+      type: 'mark',
+      children: [{ type: 'text', text: '待确认' }],
+    })
+    expect(tokens[2]).toEqual({
+      type: 'del',
+      children: [{ type: 'text', text: '旧规则' }],
+    })
+    expect(tokens[3]).toEqual({ type: 'br' })
+    expect(tokens[4]).toEqual({ type: 'code', code: '<mark>源码</mark>' })
+    expect(tokens[5]).toEqual({ type: 'text', text: '<script>x</script>' })
+
+    const richHtml = markdownToRichHtml(
+      '1. <mark>联调基准 **90 秒**</mark><br><del>旧值</del> <script>alert(1)</script>',
+    )
+    expect(richHtml).toContain('<mark style="')
+    expect(richHtml).toContain('<strong style="')
+    expect(richHtml).toContain('90 秒</strong></mark>')
+    expect(richHtml).toContain('<br />')
+    expect(richHtml).toContain('<del style="')
+    expect(richHtml).toContain('旧值</del>')
+    expect(richHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(richHtml).not.toContain('<script>')
+
+    const stats = computeTextStatistics('<mark>纯水浸泡</mark><br><del>旧</del>')
+    expect(stats.chineseChars).toBe(5)
+    expect(stats.englishWords).toBe(0)
+    expect(stats.characters).toBe(5)
   })
 })

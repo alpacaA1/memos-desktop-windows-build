@@ -208,6 +208,56 @@ describe('mobile Plan app', () => {
     await act(async () => { checkbox.click() })
     expect((await getSavedMemos())[0].body).toContain('- [x] 待完成事项')
   })
+  it('follows Memo references by ID and legacy path and restores each reading position on Back', async () => {
+    const legacyPath = '旧笔记/第三篇.md'
+    const savedAt = '2026-11-16T08:00:00.000Z'
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'first', path: 'first.md', body: '第一篇\n[旧标题](memo://second)', tags: [], savedAt },
+      { id: 'second', path: 'renamed.md', body: `第二篇\n[旧笔记](memo://path/${encodeURIComponent(legacyPath)})`, tags: [], savedAt },
+      { path: legacyPath, body: '第三篇\n旧正文', tags: [], savedAt },
+    ]))
+    await render()
+    await click('第一篇')
+    const reading = () => container.querySelector<HTMLElement>('.mobile-memo-detail')!
+    const title = () => reading().querySelector('h1')?.textContent
+    expect(reading().querySelector('.memo-md-ref-link')?.getAttribute('title')).toContain('第二篇')
+    reading().scrollTop = 180
+    await click('快速预览引用的文章：旧标题')
+    expect(title()).toBe('第二篇')
+    expect(reading().scrollTop).toBe(0)
+    reading().scrollTop = 70
+    await click('快速预览引用的文章：旧笔记')
+    expect(title()).toBe('第三篇')
+    expect(reading().scrollTop).toBe(0)
+
+    await act(async () => {
+      const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }))
+      container.querySelector<HTMLButtonElement>('[aria-label="返回"]')!.click()
+      await popped
+    })
+    expect(title()).toBe('第二篇')
+    expect(reading().scrollTop).toBe(70)
+    await act(async () => {
+      const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }))
+      history.back()
+      await popped
+    })
+    expect(title()).toBe('第一篇')
+    expect(reading().scrollTop).toBe(180)
+  })
+  it('shows feedback for a missing Memo and keeps the source page and history intact', async () => {
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'first', path: 'first.md', body: '第一篇\n[缺失笔记](memo://missing)\n\n[本文](memo://first)', tags: [], savedAt: '2026-11-16T08:00:00.000Z' },
+    ]))
+    await render()
+    await click('第一篇')
+    const historyLength = history.length
+    await click('缺失笔记（已删除）')
+    expect(container.querySelector('.mobile-toast')?.textContent).toContain('找不到 Memo「缺失笔记」')
+    await click('快速预览引用的文章：本文')
+    expect(container.querySelector('.mobile-memo-detail h1')?.textContent).toBe('第一篇')
+    expect(history.length).toBe(historyLength)
+  })
   it('filters mobile Memos via nested folder tree sheet and protects against deleting a stale Memo snapshot', async () => {
     localStorage.setItem('memos_saved_list', JSON.stringify([
       {
@@ -252,5 +302,249 @@ describe('mobile Plan app', () => {
     await click('确认删除')
     expect(container.textContent).toContain('重新查看后再删除')
     expect((await getSavedMemos())[0].body).toContain('电脑端更新后的正文')
+  })
+  it('switches between compact, medium, and expanded master-detail tiers on viewport resize without losing an active draft', async () => {
+    let viewportWidth = 1280
+    const listeners = new Map<string, Set<(event: MediaQueryListEvent) => void>>()
+    const matchesQuery = (query: string) => {
+      const match = /\(min-width:\s*(\d+)px\)/.exec(query)
+      return match ? viewportWidth >= Number(match[1]) : false
+    }
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      media: query,
+      get matches() { return matchesQuery(query) },
+      onchange: null,
+      addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        const fn = listener as (event: MediaQueryListEvent) => void
+        const set = listeners.get(query) ?? new Set()
+        set.add(fn)
+        listeners.set(query, set)
+      },
+      removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.get(query)?.delete(listener as (event: MediaQueryListEvent) => void)
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    })) as unknown as typeof window.matchMedia
+    const setViewport = async (nextWidth: number) => {
+      viewportWidth = nextWidth
+      await act(async () => {
+        for (const [query, fns] of listeners) {
+          const event = { matches: matchesQuery(query), media: query } as MediaQueryListEvent
+          for (const fn of fns) fn(event)
+        }
+      })
+    }
+
+    try {
+      const first = newPlanDraft().item; first.title = '去海边看日出'
+      const second = newPlanDraft().item; second.title = '学做手冲咖啡'
+      localStorage.setItem('memos_plan_items', JSON.stringify([first, second]))
+      await render()
+
+      const app = () => container.querySelector('.mobile-plan-app')!
+      expect(app().getAttribute('data-layout')).toBe('expanded')
+      expect(container.querySelector('.mobile-master-pane')).not.toBeNull()
+      expect(container.querySelector('.mobile-detail-pane .mobile-pane-placeholder')).not.toBeNull()
+
+      await click('Plan')
+      const baseHistoryLength = history.length
+      await click('去海边看日出')
+      expect(container.querySelector('.mobile-detail-pane .mobile-detail h1')?.textContent).toBe('去海边看日出')
+      expect(container.querySelector('.mobile-master-pane .mobile-plan-row.is-selected')?.getAttribute('aria-label')).toBe('去海边看日出')
+      expect(container.querySelector('.mobile-detail-pane [aria-label="返回"]')).toBeNull()
+      const afterFirstSelectLength = history.length
+      expect(afterFirstSelectLength).toBe(baseHistoryLength + 1)
+
+      await click('学做手冲咖啡')
+      expect(container.querySelector('.mobile-detail-pane .mobile-detail h1')?.textContent).toBe('学做手冲咖啡')
+      expect(container.querySelector('.mobile-master-pane .mobile-plan-row.is-selected')?.getAttribute('aria-label')).toBe('学做手冲咖啡')
+      expect(history.length).toBe(afterFirstSelectLength)
+
+      // Switching to the Memo tab while viewing a Plan detail clears the mismatched right pane back to the Memo placeholder
+      await click('Memo')
+      expect(container.querySelector('.mobile-detail-pane .mobile-pane-placeholder')).not.toBeNull()
+      await click('Plan')
+
+      // Open composer in right pane while keeping list visible, then rotate to portrait tablet (800dp) and phone (390dp)
+      await click('记心动')
+      expect(container.querySelector('.mobile-master-pane')).not.toBeNull()
+      expect(container.querySelector('.mobile-detail-pane form')).not.toBeNull()
+      await type('想做什么', '横屏写一半的草稿')
+
+      await setViewport(800)
+      expect(app().getAttribute('data-layout')).toBe('medium')
+      expect(container.querySelector('.mobile-split-shell')).toBeNull()
+      expect((container.querySelector('[aria-label="想做什么"]') as HTMLInputElement).value).toBe('横屏写一半的草稿')
+
+      await setViewport(390)
+      expect(app().getAttribute('data-layout')).toBe('compact')
+      expect((container.querySelector('[aria-label="想做什么"]') as HTMLInputElement).value).toBe('横屏写一半的草稿')
+
+      await setViewport(1280)
+      expect(app().getAttribute('data-layout')).toBe('expanded')
+      expect(container.querySelector('.mobile-master-pane')).not.toBeNull()
+      expect((container.querySelector('.mobile-detail-pane [aria-label="想做什么"]') as HTMLInputElement).value).toBe('横屏写一半的草稿')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+  it('auto-opens an incoming text share in expanded two-pane mode while viewing a detail item and shows Back for Memo reference jumps', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      media: query,
+      matches: true,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    })) as unknown as typeof window.matchMedia
+
+    try {
+      const savedAt = '2026-11-16T08:00:00.000Z'
+      localStorage.setItem('memos_saved_list', JSON.stringify([
+        { id: 'memo-a', path: 'a.md', body: '源笔记\n[跳到目标](memo://memo-b)', tags: [], savedAt },
+        { id: 'memo-b', path: 'b.md', body: '目标笔记\n正文内容', tags: [], savedAt },
+      ]))
+      await render()
+
+      await click('源笔记')
+      expect(container.querySelector('.mobile-detail-pane .mobile-memo-detail h1')?.textContent).toBe('源笔记')
+      expect(container.querySelector('.mobile-detail-pane [aria-label="返回"]')).toBeNull()
+
+      await click('快速预览引用的文章：跳到目标')
+      expect(container.querySelector('.mobile-detail-pane .mobile-memo-detail h1')?.textContent).toBe('目标笔记')
+      expect(container.querySelector('.mobile-detail-pane [aria-label="返回"]')).not.toBeNull()
+
+      // Incoming text share while viewing Memo detail in expanded mode opens right-pane Plan editor
+      platform.read.mockResolvedValue({ id: 'tablet-share', title: '平板分享心动', text: '详情 https://example.com/tablet' })
+      await act(async () => { window.dispatchEvent(new Event('memos_android_share')) })
+      expect((container.querySelector('.mobile-detail-pane [aria-label="想做什么"]') as HTMLInputElement).value).toBe('平板分享心动')
+      expect(platform.acknowledge).not.toHaveBeenCalled()
+      await submit()
+      expect(platform.acknowledge).toHaveBeenCalledWith('tablet-share')
+      expect(container.querySelector('.mobile-detail-pane .mobile-detail h1')?.textContent).toBe('平板分享心动')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+  it('renders sticky Markdown accessory bar and overflow discard menu in immersive Memo editor', async () => {
+    await render()
+    await click('记 Memo')
+    const form = container.querySelector('form.mobile-immersive-page')!
+    const fieldset = form.querySelector('fieldset.mobile-immersive-editor')!
+    const accessory = form.querySelector('.mobile-md-accessory')!
+    expect(accessory).not.toBeNull()
+    expect(fieldset.contains(accessory)).toBe(false)
+
+    await type('Memo 标题', '沉浸输入草稿')
+    await click('- [ ] 待办')
+    expect((container.querySelector('[aria-label="Memo 正文"]') as HTMLTextAreaElement).value).toBe('- [ ] ')
+
+    await click('更多编辑操作')
+    await click('丢弃这份草稿')
+    expect(container.querySelector('.mobile-home')).not.toBeNull()
+    expect(localStorage.getItem('memos_mobile_memo_draft_v1')).toBeNull()
+  })
+  it('supports tablet Focus Mode and Side-by-Side Memo split with swap, snapshot protection, and portrait degradation', async () => {
+    let viewportWidth = 1280
+    const listeners = new Map<string, Set<(event: MediaQueryListEvent) => void>>()
+    const matchesQuery = (query: string) => {
+      const match = /\(min-width:\s*(\d+)px\)/.exec(query)
+      return match ? viewportWidth >= Number(match[1]) : false
+    }
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      media: query,
+      get matches() { return matchesQuery(query) },
+      onchange: null,
+      addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        const fn = listener as (event: MediaQueryListEvent) => void
+        const set = listeners.get(query) ?? new Set()
+        set.add(fn)
+        listeners.set(query, set)
+      },
+      removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.get(query)?.delete(listener as (event: MediaQueryListEvent) => void)
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    })) as unknown as typeof window.matchMedia
+    const setViewport = async (nextWidth: number) => {
+      viewportWidth = nextWidth
+      await act(async () => {
+        for (const [query, fns] of listeners) {
+          const event = { matches: matchesQuery(query), media: query } as MediaQueryListEvent
+          for (const fn of fns) fn(event)
+        }
+      })
+    }
+
+    try {
+      const savedAt = '2026-11-16T08:00:00.000Z'
+      localStorage.setItem('memos_saved_list', JSON.stringify([
+        { id: 'memo-main', path: 'main.md', body: '主篇架构笔记\n主篇正文内容', folder: '工作', tags: [], savedAt },
+        { id: 'memo-ref', path: 'ref.md', body: '参考对照笔记\n参考正文内容', folder: '工作', tags: [], savedAt },
+      ]))
+      await render()
+
+      await click('主篇架构笔记')
+      expect(container.querySelector('.mobile-master-pane')).not.toBeNull()
+
+      // Enter Focus Mode -> left list collapses; Escape exits back to split
+      await click('专注阅读')
+      expect(container.querySelector('.mobile-plan-app')?.getAttribute('data-workspace')).toBe('focus')
+      expect(container.querySelector('.mobile-master-pane')).toBeNull()
+      await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+      expect(container.querySelector('.mobile-plan-app')?.getAttribute('data-workspace')).toBe('split')
+      expect(container.querySelector('.mobile-master-pane')).not.toBeNull()
+
+      // Open Side-by-Side -> left list auto-collapses and side pane appears
+      await click('右侧并排打开')
+      expect(container.querySelector('.mobile-plan-app')?.getAttribute('data-workspace')).toBe('side-by-side')
+      expect(container.querySelector('.mobile-master-pane')).toBeNull()
+      expect(container.querySelector('.mobile-side-pane')).not.toBeNull()
+
+      // Select secondary Memo in side pane and verify swap
+      const sideOption = [...container.querySelectorAll('.mobile-side-pane button[role="option"]')].find((el) => el.textContent?.includes('参考对照笔记')) as HTMLButtonElement
+      expect(sideOption).toBeTruthy()
+      await act(async () => { sideOption.click() })
+      expect(container.querySelector('.mobile-side-pane .memo-md-doc-title')?.textContent).toBe('参考对照笔记')
+
+      await click('与左侧主篇互换')
+      expect(container.querySelector('.mobile-detail-pane .memo-md-doc-title')?.textContent).toBe('参考对照笔记')
+      expect(container.querySelector('.mobile-side-pane .memo-md-doc-title')?.textContent).toBe('主篇架构笔记')
+
+      // Edit side pane Memo, insert main reference, and verify stale snapshot protection before saving cleanly
+      await click('编辑右侧文章')
+      await click('↗ 引用主篇')
+      expect((container.querySelector('[aria-label="右侧 Memo 正文"]') as HTMLTextAreaElement).value).toContain('[参考对照笔记](memo://memo-ref)')
+
+      // Rotate down to portrait (800dp): side pane collapses into top status bar while keeping the side draft intact
+      await setViewport(800)
+      expect(container.querySelector('.mobile-side-pane')).toBeNull()
+      expect(container.querySelector('.mobile-side-collapsed-bar')?.textContent).toContain('并排草稿')
+
+      // Rotate back to landscape (1280dp): side pane and draft are restored seamlessly
+      await setViewport(1280)
+      expect(container.querySelector('.mobile-side-pane')).not.toBeNull()
+      expect((container.querySelector('[aria-label="右侧 Memo 正文"]') as HTMLTextAreaElement).value).toContain('[参考对照笔记](memo://memo-ref)')
+
+      // Simulate competing edit on another device -> stale snapshot must be rejected without clobbering newer content
+      const stored = JSON.parse(localStorage.getItem('memos_saved_list') || '[]')
+      stored[0].body = '主篇架构笔记\n电脑端最新修改'
+      localStorage.setItem('memos_saved_list', JSON.stringify(stored))
+      const sideSaveBtn = container.querySelector('.mobile-side-pane .mobile-save') as HTMLButtonElement
+      await act(async () => { sideSaveBtn.click() })
+      expect(container.textContent).toContain('已在其他地方修改')
+      expect((await getSavedMemos()).find((m) => m.id === 'memo-main')?.body).toContain('电脑端最新修改')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
   })
 })

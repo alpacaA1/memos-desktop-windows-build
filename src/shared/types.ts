@@ -160,6 +160,49 @@ export interface PlanTag {
   hue: number
 }
 
+/** 足迹地点的坐标来源 */
+export type PlaceSource = 'gps' | 'search' | 'link' | 'manual'
+
+/** 足迹地点（同一地点可挂多次打卡） */
+export interface PlaceItem {
+  id: string
+  name: string
+  /** 共用 PlanTag 的标签 ID 列表 */
+  tagIds: string[]
+  /** 城市 ID，如 suzhou；外地足迹照常记录，不上主图 */
+  city: string
+  /** 区划名，如 工业园区 / 姑苏区 */
+  area?: string
+  /** 一律 WGS-84，保留 6 位小数 */
+  lat: number
+  lng: number
+  source: PlaceSource
+  accuracyM?: number
+  sourceUrl?: string
+  note?: string
+  /** 合并到另一地点时记录目标 placeId，用于离线并发打卡归并兜底 */
+  mergedInto?: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** 足迹打卡记录（隶属于某个 Place） */
+export interface VisitItem {
+  id: string
+  placeId: string
+  /** YYYY-MM-DD，可补记过去日期 */
+  date: string
+  text?: string
+  /** 复用现有原生照片库 */
+  photoIds: string[]
+  /** 与 Plan 共用同行三态 */
+  companion: PlanItem['companion']
+  /** 从 Plan「去过了」生成时指回该 Plan */
+  planId?: string
+  createdAt: string
+  updatedAt: string
+}
+
 /** Background → Popup：右键菜单捕获的选区数据 */
 export interface CapturedSelection {
   text: string

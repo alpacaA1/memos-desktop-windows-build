@@ -109,6 +109,8 @@ fn prepare_at(
         ("todo", "todoItems"),
         ("plan", "planItems"),
         ("tag", "planTags"),
+        ("place", "placeItems"),
+        ("visit", "visitItems"),
     ]
     .into_iter()
     .flat_map(|(kind, key)| {
@@ -246,6 +248,74 @@ fn prepare_at(
                 "planItems"
             }
             "tag" => "planTags",
+            "place" => {
+                let mut tags = Vec::new();
+                for old in originals_by_position[index].1["tagIds"]
+                    .as_array()
+                    .unwrap_or(&Vec::new())
+                {
+                    if let Some(new) = old
+                        .as_str()
+                        .and_then(|old| original_ids.get(&("tag".into(), old.into())))
+                    {
+                        tags.push(serde_json::json!(new));
+                    } else {
+                        detached_references += 1;
+                    }
+                }
+                value["tagIds"] = serde_json::json!(tags);
+                if let Some(old) = originals_by_position[index].1["mergedInto"].as_str() {
+                    if let Some(new) = original_ids.get(&("place".into(), old.into())) {
+                        value["mergedInto"] = serde_json::json!(new);
+                    } else {
+                        value
+                            .as_object_mut()
+                            .ok_or("地点格式无效")?
+                            .remove("mergedInto");
+                        detached_references += 1;
+                    }
+                }
+                if records.get("placeItems").is_none() {
+                    records["placeItems"] = serde_json::json!([]);
+                }
+                "placeItems"
+            }
+            "visit" => {
+                let old_place = originals_by_position[index].1["placeId"]
+                    .as_str()
+                    .ok_or("打卡缺少所属地点")?;
+                let new_place = original_ids
+                    .get(&("place".into(), old_place.into()))
+                    .ok_or("备份中缺少打卡所属地点")?;
+                value["placeId"] = serde_json::json!(new_place);
+                if let Some(old) = originals_by_position[index].1["planId"].as_str() {
+                    if let Some(new) = original_ids.get(&("plan".into(), old.into())) {
+                        value["planId"] = serde_json::json!(new);
+                    } else {
+                        value
+                            .as_object_mut()
+                            .ok_or("打卡格式无效")?
+                            .remove("planId");
+                        detached_references += 1;
+                    }
+                }
+                let photos = value["photoIds"]
+                    .as_array()
+                    .ok_or("照片引用无效")?
+                    .iter()
+                    .map(|old| {
+                        old.as_str()
+                            .and_then(|old| photo_ids.get(old))
+                            .map(|id| serde_json::json!(id))
+                            .ok_or("备份中缺少关联原图")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                value["photoIds"] = serde_json::json!(photos);
+                if records.get("visitItems").is_none() {
+                    records["visitItems"] = serde_json::json!([]);
+                }
+                "visitItems"
+            }
             _ => return Err("备份记录类型无效".into()),
         };
         records[key]

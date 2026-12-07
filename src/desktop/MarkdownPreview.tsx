@@ -4,12 +4,13 @@ import {
   findTextMatches,
   isSafeMarkdownHref,
   isSafeMarkdownImageSrc,
+  parseInlineMarkdown,
   parseMarkdownBlocks,
   parseMemoPhotoUri,
   tokenizeCode,
-  INLINE_TOKEN_REGEX,
   type CalloutKind,
   type MarkdownBlock,
+  type MarkdownInlineToken,
 } from '../shared/markdown-render'
 import { cachePlanPhotoDisplayUrl, evictPlanPhotoDisplayUrl, getPlanPhotoForDisplay, peekPlanPhotoDisplayUrl } from '../shared/plan-photos'
 import { parseMemoLinkUri } from '../shared/memo-references'
@@ -149,8 +150,8 @@ function MemoPhotoAttachment({
   )
 }
 
-function renderInline(
-  text: string,
+function renderInlineTokens(
+  tokens: MarkdownInlineToken[],
   findQuery: string,
   activeMatchIndex: number,
   counter: MatchCounter,
@@ -159,148 +160,159 @@ function renderInline(
 ): ReactNode[] {
   const onImageClick = hooks?.onImageClick
   const nodes: ReactNode[] = []
-  let lastIndex = 0
-  let tokenIndex = 0
-  INLINE_TOKEN_REGEX.lastIndex = 0
-  let match: RegExpExecArray | null
 
-  while ((match = INLINE_TOKEN_REGEX.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(
-        renderHighlightedText(
-          text.slice(lastIndex, match.index),
-          findQuery,
-          activeMatchIndex,
-          counter,
-          `${keyPrefix}-t-${tokenIndex++}`,
-        ),
-      )
-    }
-    const key = `${keyPrefix}-i-${tokenIndex++}`
-    if (match[1] !== undefined) {
-      const codeContent = match[1].slice(1, -1)
-      nodes.push(
-        <code key={key} className="memo-md-inline-code">
-          {renderHighlightedText(codeContent, findQuery, activeMatchIndex, counter, key)}
-        </code>,
-      )
-    } else if (match[2] !== undefined) {
-      const alt = match[3] || 'Memo 图片'
-      const src = match[4]
-      const photoId = parseMemoPhotoUri(src)
-      if (photoId) {
-        nodes.push(<MemoPhotoAttachment key={key} photoId={photoId} alt={alt} onClick={onImageClick} />)
-      } else if (isSafeMarkdownImageSrc(src)) {
+  tokens.forEach((token, tokenIndex) => {
+    const key = `${keyPrefix}-i-${tokenIndex}`
+    switch (token.type) {
+      case 'text':
         nodes.push(
-          <span key={key} className="memo-md-image-wrap">
-            <img
-              src={src}
-              alt={alt}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              className={`memo-md-image ${onImageClick ? 'is-clickable' : ''}`}
-              onClick={onImageClick ? () => onImageClick(src, alt) : undefined}
-            />
-          </span>,
+          renderHighlightedText(
+            token.text,
+            findQuery,
+            activeMatchIndex,
+            counter,
+            `${keyPrefix}-t-${tokenIndex}`,
+          ),
         )
-      } else {
-        nodes.push(renderHighlightedText(match[2], findQuery, activeMatchIndex, counter, key))
-      }
-    } else if (match[5] !== undefined) {
-      const label = match[6]
-      const url = match[7]
-      if (parseMemoLinkUri(url)) {
-        const resolved = hooks?.resolveMemoLink ? hooks.resolveMemoLink(url) : null
-        const isMissing = resolved !== null && !resolved.exists
-        const tooltip = isMissing
-          ? '被引用的 Memo 已删除或不存在'
-          : resolved?.title
-            ? `快速预览：${resolved.title}`
-            : `快速预览：${label}`
+        break
+      case 'code':
         nodes.push(
-          <button
-            key={key}
-            type="button"
-            className={`memo-md-ref-link ${isMissing ? 'is-missing' : ''}`}
-            data-memo-href={url}
-            title={tooltip}
-            aria-label={isMissing ? `${label}（已删除）` : `快速预览引用的文章：${label}`}
-            onClick={() => hooks?.onOpenMemoLink?.(url, label)}
-          >
-            <svg
-              className="memo-md-ref-icon"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.45"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          <code key={key} className="memo-md-inline-code">
+            {renderHighlightedText(token.code, findQuery, activeMatchIndex, counter, key)}
+          </code>,
+        )
+        break
+      case 'image': {
+        const alt = token.alt || 'Memo 图片'
+        const photoId = parseMemoPhotoUri(token.src)
+        if (photoId) {
+          nodes.push(<MemoPhotoAttachment key={key} photoId={photoId} alt={alt} onClick={onImageClick} />)
+        } else if (isSafeMarkdownImageSrc(token.src)) {
+          nodes.push(
+            <span key={key} className="memo-md-image-wrap">
+              <img
+                src={token.src}
+                alt={alt}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className={`memo-md-image ${onImageClick ? 'is-clickable' : ''}`}
+                onClick={onImageClick ? () => onImageClick(token.src, alt) : undefined}
+              />
+            </span>,
+          )
+        } else {
+          nodes.push(renderHighlightedText(token.raw, findQuery, activeMatchIndex, counter, key))
+        }
+        break
+      }
+      case 'link': {
+        if (parseMemoLinkUri(token.href)) {
+          const resolved = hooks?.resolveMemoLink ? hooks.resolveMemoLink(token.href) : null
+          const isMissing = resolved !== null && !resolved.exists
+          const tooltip = isMissing
+            ? '被引用的 Memo 已删除或不存在'
+            : resolved?.title
+              ? `快速预览：${resolved.title}`
+              : `快速预览：${token.label}`
+          nodes.push(
+            <button
+              key={key}
+              type="button"
+              className={`memo-md-ref-link ${isMissing ? 'is-missing' : ''}`}
+              data-memo-href={token.href}
+              title={tooltip}
+              aria-label={isMissing ? `${token.label}（已删除）` : `快速预览引用的文章：${token.label}`}
+              onClick={() => hooks?.onOpenMemoLink?.(token.href, token.label)}
             >
-              <path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
-              <path d="M9 2.5v3.5h3.5" />
-            </svg>
-            <span className="memo-md-ref-label">
-              {renderHighlightedText(label, findQuery, activeMatchIndex, counter, key)}
-            </span>
-          </button>,
-        )
-      } else if (isSafeMarkdownHref(url)) {
-        nodes.push(
-          <a key={key} href={url} target="_blank" rel="noopener noreferrer" className="memo-md-link">
-            {renderHighlightedText(label, findQuery, activeMatchIndex, counter, key)}
-          </a>,
-        )
-      } else {
-        nodes.push(renderHighlightedText(match[5], findQuery, activeMatchIndex, counter, key))
+              <svg
+                className="memo-md-ref-icon"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+                <path d="M9 2.5v3.5h3.5" />
+              </svg>
+              <span className="memo-md-ref-label">
+                {renderHighlightedText(token.label, findQuery, activeMatchIndex, counter, key)}
+              </span>
+            </button>,
+          )
+        } else if (isSafeMarkdownHref(token.href)) {
+          nodes.push(
+            <a key={key} href={token.href} target="_blank" rel="noopener noreferrer" className="memo-md-link">
+              {renderHighlightedText(token.label, findQuery, activeMatchIndex, counter, key)}
+            </a>,
+          )
+        } else {
+          nodes.push(renderHighlightedText(token.raw, findQuery, activeMatchIndex, counter, key))
+        }
+        break
       }
-    } else if (match[8] !== undefined) {
-      nodes.push(
-        <strong key={key}>
-          <em>{renderHighlightedText(match[9], findQuery, activeMatchIndex, counter, key)}</em>
-        </strong>,
-      )
-    } else if (match[10] !== undefined) {
-      nodes.push(
-        <strong key={key}>
-          {renderHighlightedText(match[11], findQuery, activeMatchIndex, counter, key)}
-        </strong>,
-      )
-    } else if (match[12] !== undefined) {
-      nodes.push(
-        <em key={key}>
-          {renderHighlightedText(match[13], findQuery, activeMatchIndex, counter, key)}
-        </em>,
-      )
-    } else if (match[14] !== undefined) {
-      nodes.push(
-        <del key={key}>
-          {renderHighlightedText(match[15], findQuery, activeMatchIndex, counter, key)}
-        </del>,
-      )
-    } else if (match[16] !== undefined) {
-      nodes.push(
-        <mark key={key} className="memo-md-mark">
-          {renderHighlightedText(match[17], findQuery, activeMatchIndex, counter, key)}
-        </mark>,
-      )
+      case 'br':
+        nodes.push(<br key={key} />)
+        break
+      case 'bold-italic':
+        nodes.push(
+          <strong key={key}>
+            <em>{renderInlineTokens(token.children, findQuery, activeMatchIndex, counter, key, hooks)}</em>
+          </strong>,
+        )
+        break
+      case 'bold':
+        nodes.push(
+          <strong key={key}>
+            {renderInlineTokens(token.children, findQuery, activeMatchIndex, counter, key, hooks)}
+          </strong>,
+        )
+        break
+      case 'italic':
+        nodes.push(
+          <em key={key}>
+            {renderInlineTokens(token.children, findQuery, activeMatchIndex, counter, key, hooks)}
+          </em>,
+        )
+        break
+      case 'del':
+        nodes.push(
+          <del key={key}>
+            {renderInlineTokens(token.children, findQuery, activeMatchIndex, counter, key, hooks)}
+          </del>,
+        )
+        break
+      case 'mark':
+        nodes.push(
+          <mark key={key} className="memo-md-mark">
+            {renderInlineTokens(token.children, findQuery, activeMatchIndex, counter, key, hooks)}
+          </mark>,
+        )
+        break
     }
-    lastIndex = INLINE_TOKEN_REGEX.lastIndex
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(
-      renderHighlightedText(
-        text.slice(lastIndex),
-        findQuery,
-        activeMatchIndex,
-        counter,
-        `${keyPrefix}-tail`,
-      ),
-    )
-  }
+  })
 
   return nodes
+}
+
+function renderInline(
+  text: string,
+  findQuery: string,
+  activeMatchIndex: number,
+  counter: MatchCounter,
+  keyPrefix: string,
+  hooks?: InlineRenderHooks,
+): ReactNode[] {
+  return renderInlineTokens(
+    parseInlineMarkdown(text),
+    findQuery,
+    activeMatchIndex,
+    counter,
+    keyPrefix,
+    hooks,
+  )
 }
 
 function renderParagraphWithBreaks(

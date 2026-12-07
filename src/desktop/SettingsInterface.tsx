@@ -4,11 +4,13 @@ import { invoke } from '@tauri-apps/api/core'
 import { getTauriVersion, getVersion } from '@tauri-apps/api/app'
 import {
   MEMO_FONT_SIZES,
+  getAmapApiKey,
   getDefaultMemoTypographyPreferences,
   getDefaultSettings,
   getMemoTypographyPreferences,
   getSavedMemos,
   getSettings,
+  saveAmapApiKey,
   saveMemoTypographyPreferences,
   saveSettings,
 } from '../shared/settings'
@@ -21,11 +23,13 @@ import { DeleteConfirmation } from './DeleteConfirmation'
 import { CaptureShortcutSettings, type CaptureShortcutSettingsHandle } from './CaptureShortcutSettings'
 import { ChevronIcon } from './ChevronIcon'
 import { BackupTransferSettings } from './BackupTransferSettings'
+import { desktopReleaseNotes } from './release-notes'
 import { activateLocalBackupRecovery, createRestorationId, listLocalBackups, previewLocalBackup, restoreLocalBackup, type LocalBackupSummary, type LocalBackupPreview, type BackupRestorationResult, type RecoveryActivationResult } from '../shared/backup-restoration'
 import { checkPeriodicBackup, getPeriodicBackupStatus, subscribePeriodicBackup } from '../shared/periodic-backup'
 import { syncCloudflareOnce, syncWebDavOnce, type ManualSyncReport } from '../shared/webdav-sync'
 import { getSyncProvider, setSyncProvider, type SyncProvider } from '../shared/sync-provider'
 import { getAutoSyncPreferences, getAutoSyncStatus, notifyAutoSyncSettingsChanged, saveAutoSyncPreferences, AUTO_SYNC_STATUS_KEY, type AutoSyncPreferences, type AutoSyncStatus } from '../shared/auto-webdav-sync'
+import { testAmapApiKey } from '../shared/footprint-links'
 import type { DesktopBlurBehavior, ExtensionSettings, MemoFontFamily, MemoFontSize, MemoTypographyPreferences } from '../shared/types'
 
 interface SettingsInterfaceProps {
@@ -35,7 +39,7 @@ interface SettingsInterfaceProps {
   onBusyChange?: (busy: boolean) => void
 }
 
-type SettingsSection = 'general' | 'storage' | 'sync' | 'github' | 'about'
+type SettingsSection = 'general' | 'storage' | 'sync' | 'github' | 'release-notes' | 'about'
 type CredentialStatus = { configured: boolean; username: string | null }
 type CloudflareCredentialStatus = { configured: boolean; endpoint: string | null }
 
@@ -44,8 +48,26 @@ const sections: { id: SettingsSection; label: string }[] = [
   { id: 'storage', label: '本地存储' },
   { id: 'sync', label: '坚果云同步' },
   { id: 'github', label: 'GitHub' },
+  { id: 'release-notes', label: '发布说明' },
   { id: 'about', label: '关于' },
 ]
+
+function ReleaseNotesPanel() {
+  return <div className="main-settings-release-notes">
+    <header className="main-settings-section-header">
+      <h1 id="settings-release-notes-title">发布说明</h1>
+    </header>
+    {desktopReleaseNotes.map(({ version, changes }) => <section key={version} className="main-settings-release-entry">
+      <h2>v{version}</h2>
+      <ul>
+        {changes.map(({ title, description }) => <li key={title}>
+          <strong>{title}</strong>
+          <p>{description}</p>
+        </li>)}
+      </ul>
+    </section>)}
+  </div>
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -245,12 +267,40 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
     }
   })
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(() => localStorage.getItem('memos_always_on_top') !== 'false')
+  const [amapKey, setAmapKey] = useState('')
+  const [savedAmapKey, setSavedAmapKey] = useState('')
+  const [savingAmapKey, setSavingAmapKey] = useState(false)
+  const [testingAmapKey, setTestingAmapKey] = useState(false)
+  const [amapTestResult, setAmapTestResult] = useState<{ state: 'ok' | 'error'; detail: string } | null>(null)
+  useEffect(() => {
+    void getAmapApiKey().then((value) => { setAmapKey(value); setSavedAmapKey(value) })
+  }, [])
+  const runAmapConnectionTest = () => {
+    const keyToTest = amapKey.trim()
+    if (!keyToTest || testingAmapKey || savingAmapKey) return
+    setTestingAmapKey(true)
+    setAmapTestResult(null)
+    void testAmapApiKey(keyToTest)
+      .then((res) => {
+        const detail = `已返回「${res.sampleName}」等 ${res.count} 条苏州结果（${res.elapsedMs} ms）`
+        setAmapTestResult({ state: 'ok', detail })
+        onMessage('高德连接测试通过')
+      })
+      .catch((err) => {
+        const detail = err instanceof Error ? err.message : String(err)
+        setAmapTestResult({ state: 'error', detail })
+        onMessage(`高德连接测试失败：${detail}`)
+      })
+      .finally(() => setTestingAmapKey(false))
+  }
   const [autostartEnabled, setAutostartEnabled] = useState<boolean | null>(null)
   const [updatingAutostart, setUpdatingAutostart] = useState(false)
   const shortcutSettings = useRef<CaptureShortcutSettingsHandle>(null)
   const [shortcutsDirty, setShortcutsDirty] = useState(false)
   const [shortcutsBusy, setShortcutsBusy] = useState(false)
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
+  const showReleaseNotes = activeSection === 'release-notes'
+  const readOnlySection = showReleaseNotes || activeSection === 'about'
   const [saving, setSaving] = useState(false)
   const [savedSettings, setSavedSettings] = useState<ExtensionSettings | null>(null)
   const [saveError, setSaveError] = useState(false)
@@ -705,19 +755,23 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
     <nav className="main-settings-nav" aria-label="设置分类">
       <div className="main-settings-nav-title">偏好设置</div>
       {sections.map(({ id, label }) => <button key={id} type="button" className={`${activeSection === id ? 'is-selected' : ''} ${id === 'about' ? 'is-about' : ''}`}
+        aria-current={activeSection === id ? 'page' : undefined}
         onClick={() => showSection(id)}>
         <svg className="main-settings-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           {id === 'general' && <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></>}
           {id === 'storage' && <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" /><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" /></>}
           {id === 'sync' && <><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></>}
           {id === 'github' && <><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" /><path d="M9 18c-4.51 2-5-2-7-2" /></>}
+          {id === 'release-notes' && <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M9 8h6M9 12h6M9 16h4" /></>}
           {id === 'about' && <><circle cx="12" cy="12" r="9" /><path d="M12 16v-4" /><path d="M12 8h.01" /></>}
         </svg>
         <span>{label}</span>
       </button>)}
     </nav>
-    <div className={`main-settings-content ${activeSection === 'about' ? 'is-about' : ''}`} ref={contentRef}>
-      <form id="main-settings-form" className="main-settings-form" onSubmit={handleSave} hidden={activeSection === 'about'}>
+    <div className={`main-settings-content ${activeSection === 'about' ? 'is-about' : ''}`} ref={contentRef}
+      role={showReleaseNotes ? 'region' : undefined} aria-labelledby={showReleaseNotes ? 'settings-release-notes-title' : undefined}
+      tabIndex={showReleaseNotes ? 0 : undefined}>
+      <form id="main-settings-form" className="main-settings-form" onSubmit={handleSave} hidden={readOnlySection}>
         <section id="settings-general" className="main-settings-section" hidden={activeSection !== 'general'}>
           <div className="main-settings-section-header">
             <h1>通用</h1>
@@ -804,6 +858,91 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
               >
                 <span />
               </button>
+            </div>
+          </div>
+
+          <div className="main-settings-subgroup">
+            <h3>足迹地图搜索（可选）</h3>
+            <label className="main-settings-row" htmlFor="settings-amap-key">
+              <span className="main-settings-row-copy">
+                <span>高德 Web 服务 Key</span>
+                <small>仅存本机。不填时仍可粘贴高德/百度/苹果链接或在离线地图手点；填写后可在选点页直接搜苏州店名。</small>
+              </span>
+              <input
+                id="settings-amap-key"
+                type="password"
+                autoComplete="off"
+                placeholder={savedAmapKey ? '已保存（可重新输入替换）' : '可选：个人高德 Web 服务 Key'}
+                value={amapKey}
+                disabled={savingAmapKey || testingAmapKey}
+                onChange={(event) => {
+                  setAmapKey(event.target.value)
+                  setAmapTestResult(null)
+                }}
+              />
+            </label>
+            <div className="main-settings-card-footer">
+              <div className="main-settings-sync-actions">
+                <button
+                  type="button"
+                  disabled={savingAmapKey || testingAmapKey || amapKey.trim() === savedAmapKey}
+                  onClick={() => {
+                    setSavingAmapKey(true)
+                    void saveAmapApiKey(amapKey)
+                      .then((saved) => {
+                        setAmapKey(saved)
+                        setSavedAmapKey(saved)
+                        onMessage(saved ? '已保存本机高德 Key' : '已清除本机高德 Key')
+                      })
+                      .catch((err) => onMessage(err instanceof Error ? err.message : '高德 Key 保存失败'))
+                      .finally(() => setSavingAmapKey(false))
+                  }}
+                >
+                  {savingAmapKey ? '保存中…' : '保存 Key'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingAmapKey || testingAmapKey || !amapKey.trim()}
+                  onClick={runAmapConnectionTest}
+                >
+                  {testingAmapKey ? '测试中…' : '测试连接'}
+                </button>
+                {savedAmapKey && (
+                  <button
+                    type="button"
+                    className="is-muted"
+                    disabled={savingAmapKey || testingAmapKey}
+                    onClick={() => {
+                      setSavingAmapKey(true)
+                      void saveAmapApiKey('')
+                        .then(() => {
+                          setAmapKey('')
+                          setSavedAmapKey('')
+                          setAmapTestResult(null)
+                          onMessage('已清除本机高德 Key')
+                        })
+                        .finally(() => setSavingAmapKey(false))
+                    }}
+                  >
+                    清除 Key
+                  </button>
+                )}
+              </div>
+              {(testingAmapKey || amapTestResult) && (
+                <div className="main-settings-sync-status-box">
+                  <p
+                    className={`main-settings-sync-result ${amapTestResult?.state === 'ok' ? 'is-ok' : amapTestResult?.state === 'error' ? 'is-error' : ''}`}
+                    role="status"
+                    aria-label="高德连接测试状态"
+                  >
+                    {testingAmapKey
+                      ? '连接测试：正在测试苏州地点搜索…'
+                      : amapTestResult?.state === 'ok'
+                        ? `连接正常 · ${amapTestResult.detail}`
+                        : `连接失败 · ${amapTestResult?.detail}`}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -909,9 +1048,9 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
                   <p>记录会作为新副本加入，现有内容会保留。备份中的 Markdown 原文件另存到恢复目录。</p>
                   <div className="main-settings-storage-actions">
                     <button type="button" disabled={storageBusy} onClick={() => { void runRestoration('drill') }}>运行恢复演练</button>
-                    <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']].length)} onClick={() => { setNewRestoreOperation(false); setConfirmingRestore(true) }}>{restoration?.imported ? '重新核对恢复' : '恢复为副本'}</button>
+                    <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags', 'placeItems', 'visitItems'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']]?.length)} onClick={() => { setNewRestoreOperation(false); setConfirmingRestore(true) }}>{restoration?.imported ? '重新核对恢复' : '恢复为副本'}</button>
                     {restoration?.imported && <button type="button" disabled={storageBusy} onClick={() => { setRestoreId(createRestorationId()); setNewRestoreOperation(true); setConfirmingRestore(true) }}>再次恢复为新副本</button>}
-                    <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']].length)} onClick={() => setConfirmingActivation(true)}>主日志损坏时启用此备份</button>
+                    <button type="button" disabled={storageBusy || !['savedMemos', 'todoItems', 'planItems', 'planTags', 'placeItems', 'visitItems'].some((key) => backupPreview.snapshot[key as keyof LocalBackupPreview['snapshot']]?.length)} onClick={() => setConfirmingActivation(true)}>主日志损坏时启用此备份</button>
                   </div>
                 </div>}
               </>}
@@ -1062,9 +1201,10 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
         </section>
 
       </form>
+      {showReleaseNotes && <ReleaseNotesPanel />}
       {activeSection === 'about' && <AboutPanel onMessage={onMessage} onBusyChange={onBusyChange} />}
     </div>
-    <div className="main-settings-footer" hidden={activeSection === 'about'}>
+    <div className="main-settings-footer" hidden={readOnlySection}>
       <span role="status">{!savedSettings ? '常规设置尚未就绪' : saving || shortcutsBusy ? '正在保存常规设置…' : saveError && generalDirty ? '常规设置保存失败，修改仍保留，请重试' : generalDirty ? '常规设置有未保存的修改' : '常规设置已保存'}{credentialsDirty && '；坚果云凭据有未保存的修改，请在上方单独保存'}</span>
       <button type="submit" form="main-settings-form" disabled={!generalDirty || saving || shortcutsBusy || storageBusy || syncActionsBusy}>{saving || shortcutsBusy ? '保存中…' : '保存常规设置'}</button>
     </div>

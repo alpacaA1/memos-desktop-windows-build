@@ -193,13 +193,18 @@ pub(crate) fn records_at(view: &StoreView) -> Result<serde_json::Value, String> 
     }
     let mut records =
         serde_json::json!({"savedMemos":[], "todoItems":[], "planItems":[], "planTags":[]});
-    for (kind, field, date) in [
-        ("memo", "savedMemos", "savedAt"),
-        ("todo", "todoItems", "createdAt"),
-        ("plan", "planItems", "createdAt"),
-        ("tag", "planTags", ""),
+    for (kind, field, date, optional) in [
+        ("memo", "savedMemos", "savedAt", false),
+        ("todo", "todoItems", "createdAt", false),
+        ("plan", "planItems", "createdAt", false),
+        ("tag", "planTags", "", false),
+        ("place", "placeItems", "createdAt", true),
+        ("visit", "visitItems", "createdAt", true),
     ] {
         let mut values: Vec<_> = projected.iter().filter(|(k, _, _, _)| *k == kind).collect();
+        if optional && values.is_empty() {
+            continue;
+        }
         values.sort_by(|a, b| {
             if kind == "tag" {
                 a.2.cmp(&b.2).then_with(|| a.1.cmp(&b.1))

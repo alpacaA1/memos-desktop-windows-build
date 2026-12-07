@@ -1,12 +1,20 @@
-import type { PlanItem, PlanTag, SavedMemoEntry, TodoItem } from './types'
+import type { PlaceItem, PlanItem, PlanTag, SavedMemoEntry, TodoItem, VisitItem } from './types'
 
-export type SyncRecordKind = 'memo' | 'todo' | 'plan' | 'tag'
+export const KNOWN_SYNC_RECORD_KINDS = ['memo', 'todo', 'plan', 'tag', 'place', 'visit'] as const
+
+export type SyncRecordKind = (typeof KNOWN_SYNC_RECORD_KINDS)[number]
+
+export function isKnownSyncRecordKind(kind: string): kind is SyncRecordKind {
+  return (KNOWN_SYNC_RECORD_KINDS as readonly string[]).includes(kind)
+}
 
 export type SyncRecord = {
   memo: SavedMemoEntry & { id: string }
   todo: TodoItem
   plan: PlanItem
   tag: PlanTag
+  place: PlaceItem
+  visit: VisitItem
 }
 
 interface ChangeBase<K extends SyncRecordKind> {
@@ -26,6 +34,22 @@ export type SyncChange = {
     | { operation: 'delete' }
   )
 }[SyncRecordKind]
+
+/** Forward-compatible event shape for record kinds introduced by newer clients. */
+export type UnknownSyncChange = {
+  version: 1
+  changeId: string
+  deviceId: string
+  sequence: number
+  kind: string
+  recordId: string
+  parents: string[]
+} & (
+  | { operation: 'put'; value: Record<string, unknown> & { id: string } }
+  | { operation: 'delete' }
+)
+
+export type JournalChange = SyncChange | UnknownSyncChange
 
 export type ProjectedRecord = {
   [K in SyncRecordKind]: {
@@ -55,12 +79,13 @@ function stableValue(value: unknown): string {
   return JSON.stringify(value) ?? 'null'
 }
 
-function recordKey(change: SyncChange): string {
+function recordKey(change: JournalChange): string {
   return `${change.kind}\u0000${change.recordId}`
 }
 
 const safeId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
 const safeRecordId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(id) && id !== '.' && id !== '..'
+const safeKind = (kind: unknown): kind is string => typeof kind === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(kind)
 const strings = (value: unknown) => Array.isArray(value) && value.every((item) => typeof item === 'string')
 const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
   && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
@@ -100,37 +125,72 @@ function validRecord(kind: SyncRecordKind, value: Record<string, unknown>): bool
       && ['eventDate', 'plannedDate', 'completedDate'].every((key) => value[key] === undefined || value[key] === '' || date(value[key]))
       && timestamp(value.createdAt) && timestamp(value.updatedAt)
   }
+  if (kind === 'place') {
+    return typeof value.name === 'string' && value.name.trim().length > 0
+      && Array.isArray(value.tagIds) && value.tagIds.every(safeRecordId)
+      && typeof value.city === 'string' && value.city.trim().length > 0 && value.city.length <= 64
+      && (value.area === undefined || typeof value.area === 'string')
+      && typeof value.lat === 'number' && Number.isFinite(value.lat) && value.lat >= -90 && value.lat <= 90
+      && typeof value.lng === 'number' && Number.isFinite(value.lng) && value.lng >= -180 && value.lng <= 180
+      && ['gps', 'search', 'link', 'manual'].includes(value.source as string)
+      && (value.accuracyM === undefined || (typeof value.accuracyM === 'number' && Number.isFinite(value.accuracyM) && value.accuracyM >= 0))
+      && (value.note === undefined || typeof value.note === 'string')
+      && (value.mergedInto === undefined || (safeRecordId(value.mergedInto) && value.mergedInto !== value.id))
+      && timestamp(value.createdAt) && timestamp(value.updatedAt)
+  }
+  if (kind === 'visit') {
+    return safeRecordId(value.placeId)
+      && date(value.date)
+      && (value.text === undefined || typeof value.text === 'string')
+      && Array.isArray(value.photoIds) && value.photoIds.every(safeId)
+      && ['undecided', 'solo', 'together'].includes(value.companion as string)
+      && (value.planId === undefined || safeRecordId(value.planId))
+      && timestamp(value.createdAt) && timestamp(value.updatedAt)
+  }
   return typeof value.name === 'string' && value.name.trim().length > 0
     && typeof value.hue === 'number' && Number.isFinite(value.hue) && value.hue >= 0 && value.hue <= 360
 }
 
-function validateChange(change: SyncChange): void {
+function validUnknownRecord(value: Record<string, unknown>): boolean {
+  if (Array.isArray(value)) return false
+  if (value.photoIds !== undefined && (!Array.isArray(value.photoIds) || !value.photoIds.every(safeId))) {
+    return false
+  }
+  return true
+}
+
+function validateChange(change: JournalChange): void {
   if (!change || change.version !== 1 || !safeId(change.changeId) || !safeId(change.deviceId) ||
-      !safeRecordId(change.recordId) || !['memo', 'todo', 'plan', 'tag'].includes(change.kind) ||
+      !safeRecordId(change.recordId) || !safeKind(change.kind) ||
       !['put', 'delete'].includes(change.operation) ||
       !Number.isSafeInteger(change.sequence) || change.sequence < 1 || !Array.isArray(change.parents) ||
       change.parents.length > 16 || !change.parents.every(safeId) ||
       new Set(change.parents).size !== change.parents.length || change.parents.includes(change.changeId)) {
     throw new Error('同步变更格式无效')
   }
-  if (change.operation === 'put' && (!change.value || typeof change.value !== 'object' || change.value.id !== change.recordId)) {
+  if (change.operation === 'put' && (!change.value || typeof change.value !== 'object' || Array.isArray(change.value) || change.value.id !== change.recordId)) {
     throw new Error('同步变更的记录 ID 不一致')
   }
-  if (change.operation === 'put' && !validRecord(change.kind, change.value as unknown as Record<string, unknown>)) {
-    throw new Error('同步记录字段无效')
+  if (change.operation === 'put') {
+    const valid = isKnownSyncRecordKind(change.kind)
+      ? validRecord(change.kind, change.value as unknown as Record<string, unknown>)
+      : validUnknownRecord(change.value as Record<string, unknown>)
+    if (!valid) {
+      throw new Error('同步记录字段无效')
+    }
   }
   if (change.operation === 'delete' && 'value' in change) throw new Error('删除变更不能包含记录正文')
 }
 
 /** Validate parsed local/remote JSON before it can enter the journal. */
-export function parseSyncChange(input: unknown): SyncChange {
-  validateChange(input as SyncChange)
-  return input as SyncChange
+export function parseSyncChange(input: unknown): JournalChange {
+  validateChange(input as JournalChange)
+  return input as JournalChange
 }
 
 /** Pure, order-independent projection. The cloud transport and local outbox use the same change format. */
-export function projectSyncJournal(input: SyncChange[]): JournalProjection {
-  const byId = new Map<string, SyncChange>()
+export function projectSyncJournal(input: JournalChange[]): JournalProjection {
+  const byId = new Map<string, JournalChange>()
   const bySequence = new Map<string, Map<number, string>>()
   for (const change of input) {
     validateChange(change)
@@ -187,9 +247,10 @@ export function projectSyncJournal(input: SyncChange[]): JournalProjection {
   if (visited !== byId.size) throw new Error('同步变更形成循环')
 
   const children = new Set<string>()
-  const groups = new Map<string, SyncChange[]>()
+  const groups = new Map<string, JournalChange[]>()
   for (const change of byId.values()) {
     for (const parentId of change.parents) children.add(parentId)
+    if (!isKnownSyncRecordKind(change.kind)) continue
     const key = recordKey(change)
     const list = groups.get(key) || []
     list.push(change)

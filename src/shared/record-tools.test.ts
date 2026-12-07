@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { journalHistory, searchRecords } from './record-tools'
-import type { SyncChange } from './sync-journal'
+import type { JournalChange, SyncChange } from './sync-journal'
 const now = '2026-10-09T01:00:00Z'
 const memo = { id: 'm', path: 'm.md', body: '周末计划\n音乐会', tags: ['休闲'], savedAt: now }
 const todo = { id: 't', text: '购买音乐会门票', date: '2026-11-03', completed: false, createdAt: now, updatedAt: now }
@@ -35,5 +35,16 @@ describe('record discovery', () => {
     const timestamp = new Date(2026, 9, 9, 0, 15).toISOString()
     const local = { ...records, memos: [{ ...memo, savedAt: timestamp }], plans: [{ ...plan, plannedDate: undefined, createdAt: timestamp }] }
     expect(searchRecords(local, '', { from: '2026-10-09', to: '2026-10-09' }).map((entry) => entry.kind).sort()).toEqual(['memo', 'plan'])
+  })
+  it('ignores unknown future record kinds in history while keeping journal completeness checks intact', () => {
+    const initial = event(1, 'put', [])
+    const unknownFuture: JournalChange = {
+      version: 1, deviceId: 'd', sequence: 2, changeId: 'd-2', kind: 'future_entry', recordId: 'future-1', parents: [],
+      operation: 'put', value: { id: 'future-1', title: '未来模块' },
+    }
+    const deleted = event(3, 'delete', ['d-1'])
+    const history = journalHistory([initial, unknownFuture, deleted])
+    expect(history).toHaveLength(1)
+    expect(history[0]).toMatchObject({ kind: 'todo', recordId: 't', deleted: true, heads: ['d-3'] })
   })
 })

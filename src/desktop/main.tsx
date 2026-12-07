@@ -14,6 +14,7 @@ import '../styles/settings-interface.css'
 import '../styles/todo-interface.css'
 import '../styles/pickers.css'
 import '../styles/plan-interface.css'
+import '../styles/footprint-interface.css'
 import '../styles/return-interface.css'
 import '../styles/record-tools.css'
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSyncChange, projectSyncJournal, type SyncChange } from './sync-journal'
+import { parseSyncChange, projectSyncJournal, type JournalChange, type SyncChange } from './sync-journal'
 
 const memo = (body: string) => ({ id: 'memo-1', path: 'memo-1.md', body, tags: [], savedAt: '2026-09-30T00:00:00Z' })
 const put = (changeId: string, deviceId: string, sequence: number, parents: string[], body: string): SyncChange => ({
@@ -81,5 +81,75 @@ describe('sync journal projection', () => {
     expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples/' } })).toThrow('字段无效')
     expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples/../11' } })).toThrow('字段无效')
     expect(() => parseSyncChange({ ...validNested, value: { ...memo('内容'), folder: 'Examples\\11' } })).toThrow('字段无效')
+  })
+
+  it('preserves unknown record kinds across sequence continuity without polluting known records', () => {
+    const futurePut: JournalChange = {
+      version: 1, changeId: 'phone-2', deviceId: 'phone', sequence: 2, kind: 'future_entry', recordId: 'future-1', parents: [],
+      operation: 'put',
+      value: { id: 'future-1', title: '未来记录类型' },
+    }
+    const futurePhotoPut: JournalChange = {
+      version: 1, changeId: 'phone-3', deviceId: 'phone', sequence: 3, kind: 'future_note', recordId: 'future-note-1', parents: [],
+      operation: 'put',
+      value: { id: 'future-note-1', photoIds: ['photo-future-1'] },
+    }
+    const futureDel: JournalChange = {
+      version: 1, changeId: 'phone-4', deviceId: 'phone', sequence: 4, kind: 'future_note', recordId: 'future-note-1', parents: ['phone-3'],
+      operation: 'delete',
+    }
+    const changes: JournalChange[] = [
+      put('phone-1', 'phone', 1, [], '初稿'),
+      futurePut,
+      futurePhotoPut,
+      futureDel,
+      put('phone-5', 'phone', 5, ['phone-1'], '继续编辑'),
+    ]
+    expect(changes.map((item) => parseSyncChange(item))).toEqual(changes)
+    const projected = projectSyncJournal(changes)
+    expect(projected.complete).toBe(true)
+    expect(projected.records).toMatchObject([{ kind: 'memo', recordId: 'memo-1', headChangeId: 'phone-5', value: { body: '继续编辑' } }])
+  })
+
+  it('validates and projects official place and visit records strictly', () => {
+    const placeChange: SyncChange = {
+      version: 1, changeId: 'p-1', deviceId: 'p', sequence: 1, kind: 'place', recordId: 'place-sz-1', parents: [],
+      operation: 'put',
+      value: {
+        id: 'place-sz-1', name: '平江路咖啡', tagIds: ['tag-1'], city: 'suzhou', area: '姑苏区',
+        lat: 31.314567, lng: 120.634567, source: 'gps', accuracyM: 12,
+        createdAt: '2026-12-05T10:00:00Z', updatedAt: '2026-12-05T10:00:00Z',
+      },
+    }
+    const visitChange: SyncChange = {
+      version: 1, changeId: 'p-2', deviceId: 'p', sequence: 2, kind: 'visit', recordId: 'visit-sz-1', parents: [],
+      operation: 'put',
+      value: {
+        id: 'visit-sz-1', placeId: 'place-sz-1', date: '2026-12-05', text: '手冲不错',
+        photoIds: ['photo-1'], companion: 'solo',
+        createdAt: '2026-12-05T10:05:00Z', updatedAt: '2026-12-05T10:05:00Z',
+      },
+    }
+    const projected = projectSyncJournal([placeChange, visitChange])
+    expect(projected.complete).toBe(true)
+    expect(projected.records.map((r) => r.kind)).toEqual(['place', 'visit'])
+    expect(() => parseSyncChange({ ...placeChange, value: { ...placeChange.value, lat: 99 } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...placeChange, value: { ...placeChange.value, mergedInto: 'place-sz-1' } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...visitChange, value: { ...visitChange.value, date: '2026/12/05' } })).toThrow('字段无效')
+  })
+
+  it('still validates structure, photoIds, and parent links on unknown record kinds', () => {
+    const base = {
+      version: 1, changeId: 'p-1', deviceId: 'p', sequence: 1, kind: 'future_visit', recordId: 'v-1', parents: [],
+      operation: 'put', value: { id: 'v-1', photoIds: ['photo-1'] },
+    }
+    expect(parseSyncChange(base)).toEqual(base)
+    expect(() => parseSyncChange({ ...base, kind: '' })).toThrow('格式无效')
+    expect(() => parseSyncChange({ ...base, kind: '../place' })).toThrow('格式无效')
+    expect(() => parseSyncChange({ ...base, kind: 'Place' })).toThrow('格式无效')
+    expect(() => parseSyncChange({ ...base, value: { id: 'other' } })).toThrow('ID 不一致')
+    expect(() => parseSyncChange({ ...base, value: { id: 'v-1', photoIds: 'not-array' } })).toThrow('字段无效')
+    expect(() => parseSyncChange({ ...base, value: { id: 'v-1', photoIds: ['../bad'] } })).toThrow('字段无效')
+    expect(projectSyncJournal([{ ...base, parents: ['missing-parent'] } as JournalChange])).toMatchObject({ complete: false })
   })
 })

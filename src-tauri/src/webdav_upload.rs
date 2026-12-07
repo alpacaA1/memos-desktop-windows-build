@@ -389,21 +389,14 @@ pub(crate) fn upload_at(
     let mut uploaded = 0;
     let mut collections = HashSet::new();
     for event in pending.iter().take(MAX_BATCH) {
-        if matches!(event["kind"].as_str(), Some("plan" | "memo")) && event["operation"] == "put" {
-            if event["kind"] == "plan" || event["value"].get("photoIds").is_some() {
-                for id in event["value"]["photoIds"]
-                    .as_array()
-                    .ok_or("照片列表无效")?
-                {
-                    let photo_root = photo_root.ok_or("此记录引用了照片，须先完成原图上传与校验")?;
-                    crate::webdav_photos::upload_original(
-                        client,
-                        photo_root,
-                        id.as_str().ok_or("照片 ID 无效")?,
-                        &mut collections,
-                    )?;
-                }
-            }
+        for id in sync_queue::event_photo_ids(event)? {
+            let photo_root = photo_root.ok_or("此记录引用了照片，须先完成原图上传与校验")?;
+            crate::webdav_photos::upload_original(
+                client,
+                photo_root,
+                id,
+                &mut collections,
+            )?;
         }
         let path = event_path(event)?;
         ensure_collections(client, &path, &mut collections)?;

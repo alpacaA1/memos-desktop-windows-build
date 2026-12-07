@@ -451,8 +451,70 @@ export interface MarkdownTemplate {
   content: string
 }
 
+export type MarkdownInlineToken =
+  | { type: 'text'; text: string }
+  | { type: 'code'; code: string }
+  | { type: 'image'; alt: string; src: string; raw: string }
+  | { type: 'link'; label: string; href: string; raw: string }
+  | { type: 'br' }
+  | { type: 'bold-italic'; children: MarkdownInlineToken[] }
+  | { type: 'bold'; children: MarkdownInlineToken[] }
+  | { type: 'italic'; children: MarkdownInlineToken[] }
+  | { type: 'del'; children: MarkdownInlineToken[] }
+  | { type: 'mark'; children: MarkdownInlineToken[] }
+
 export const INLINE_TOKEN_REGEX =
-  /(`[^`\n]+`)|(!\[([^\]]*)\]\(([^)\s]+)\))|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|(\*([^*\n]+)\*)|(~~([^~\n]+)~~)|(==([^=\n]+(?:=[^=\n]+)*)==)/g
+  /(`[^`\n]+`)|(!\[([^\]]*)\]\(([^)\s]+)\))|(\[([^\]]+)\]\(([^)\s]+)\))|(<br\s*\/?>)|(<mark(?:\s[^>\n]*)?>((?:(?!<\/?mark(?:\s[^>\n]*)?>)[^\n])+)<\/mark\s*>)|(<del(?:\s[^>\n]*)?>((?:(?!<\/?del(?:\s[^>\n]*)?>)[^\n])+)<\/del\s*>)|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|(\*([^*\n]+)\*)|(~~([^~\n]+)~~)|(==([^=\n]+(?:=[^=\n]+)*)==)/gi
+
+const MAX_INLINE_PARSE_DEPTH = 4
+
+export function parseInlineMarkdown(text: string, depth = 0): MarkdownInlineToken[] {
+  if (!text) return []
+  if (depth >= MAX_INLINE_PARSE_DEPTH) {
+    return [{ type: 'text', text }]
+  }
+
+  const tokens: MarkdownInlineToken[] = []
+  const inlineRegex = new RegExp(INLINE_TOKEN_REGEX.source, INLINE_TOKEN_REGEX.flags)
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+
+  while ((match = inlineRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({ type: 'text', text: text.slice(lastIndex, match.index) })
+    }
+    if (match[1] !== undefined) {
+      tokens.push({ type: 'code', code: match[1].slice(1, -1) })
+    } else if (match[2] !== undefined) {
+      tokens.push({ type: 'image', alt: match[3], src: match[4], raw: match[2] })
+    } else if (match[5] !== undefined) {
+      tokens.push({ type: 'link', label: match[6], href: match[7], raw: match[5] })
+    } else if (match[8] !== undefined) {
+      tokens.push({ type: 'br' })
+    } else if (match[9] !== undefined) {
+      tokens.push({ type: 'mark', children: parseInlineMarkdown(match[10], depth + 1) })
+    } else if (match[11] !== undefined) {
+      tokens.push({ type: 'del', children: parseInlineMarkdown(match[12], depth + 1) })
+    } else if (match[13] !== undefined) {
+      tokens.push({ type: 'bold-italic', children: parseInlineMarkdown(match[14], depth + 1) })
+    } else if (match[15] !== undefined) {
+      tokens.push({ type: 'bold', children: parseInlineMarkdown(match[16], depth + 1) })
+    } else if (match[17] !== undefined) {
+      tokens.push({ type: 'italic', children: parseInlineMarkdown(match[18], depth + 1) })
+    } else if (match[19] !== undefined) {
+      tokens.push({ type: 'del', children: parseInlineMarkdown(match[20], depth + 1) })
+    } else if (match[21] !== undefined) {
+      tokens.push({ type: 'mark', children: parseInlineMarkdown(match[22], depth + 1) })
+    }
+    lastIndex = inlineRegex.lastIndex
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push({ type: 'text', text: text.slice(lastIndex) })
+  }
+
+  return tokens
+}
 
 export const MEMO_QUICK_TEMPLATES: MarkdownTemplate[] = [
   {
@@ -514,10 +576,11 @@ export function computeTextStatistics(text: string): TextStatistics {
     }
   }
 
-  const chineseMatches = text.match(/[\u4e00-\u9fa5]/g) || []
+  const cleanedForCount = text.replace(/<\/?(?:mark|del|br)(?:\s[^>\n]*)?\/?>/gi, ' ')
+  const chineseMatches = cleanedForCount.match(/[\u4e00-\u9fa5]/g) || []
   const chineseChars = chineseMatches.length
 
-  const englishMatches = text.match(/[A-Za-z0-9_-]+/g) || []
+  const englishMatches = cleanedForCount.match(/[A-Za-z0-9_-]+/g) || []
   const englishWords = englishMatches.length
 
   const characters = chineseChars + englishWords
@@ -552,54 +615,61 @@ export function markdownToRichHtml(markdown: string): string {
       .replace(/"/g, '&quot;')
   }
 
-  function renderInlineHtml(text: string): string {
+  function renderInlineTokensHtml(tokens: MarkdownInlineToken[]): string {
     let result = ''
-    let lastIndex = 0
-    const inlineRegex = new RegExp(INLINE_TOKEN_REGEX.source, 'g')
-    let match: RegExpExecArray | null
-
-    while ((match = inlineRegex.exec(text)) !== null) {
-      if (match.index > lastIndex) {
-        result += escapeHtml(text.slice(lastIndex, match.index))
-      }
-      if (match[1] !== undefined) {
-        const code = match[1].slice(1, -1)
-        result += `<code style="padding: 2px 6px; margin: 0 2px; font-size: 0.9em; font-family: 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; background-color: #f3f4f6; color: #d97706; border-radius: 4px;">${escapeHtml(code)}</code>`
-      } else if (match[2] !== undefined) {
-        const alt = escapeHtml(match[3] || '图片')
-        const src = match[4]
-        if (src.startsWith('memo-photo://')) {
-          result += `<span style="display: block; margin: 12px 0; padding: 12px 16px; border: 1px dashed #d1d5db; border-radius: 6px; color: #6b7280; font-size: 13px; text-align: center;">[本地照片: ${alt}]</span>`
-        } else if (isSafeMarkdownImageSrc(src)) {
-          result += `<img src="${encodeURI(src)}" alt="${alt}" referrerpolicy="no-referrer" style="max-width: 100%; border-radius: 6px; margin: 12px 0; display: block;" />`
+    for (const token of tokens) {
+      switch (token.type) {
+        case 'text':
+          result += escapeHtml(token.text)
+          break
+        case 'code':
+          result += `<code style="padding: 2px 6px; margin: 0 2px; font-size: 0.9em; font-family: 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; background-color: #f3f4f6; color: #d97706; border-radius: 4px;">${escapeHtml(token.code)}</code>`
+          break
+        case 'image': {
+          const alt = escapeHtml(token.alt || '图片')
+          if (token.src.startsWith('memo-photo://')) {
+            result += `<span style="display: block; margin: 12px 0; padding: 12px 16px; border: 1px dashed #d1d5db; border-radius: 6px; color: #6b7280; font-size: 13px; text-align: center;">[本地照片: ${alt}]</span>`
+          } else if (isSafeMarkdownImageSrc(token.src)) {
+            result += `<img src="${encodeURI(token.src)}" alt="${alt}" referrerpolicy="no-referrer" style="max-width: 100%; border-radius: 6px; margin: 12px 0; display: block;" />`
+          }
+          break
         }
-      } else if (match[5] !== undefined) {
-        const linkText = escapeHtml(match[6])
-        const href = match[7]
-        if (parseMemoLinkUri(href)) {
-          result += `<span style="display: inline-block; padding: 1px 6px; border-radius: 4px; background-color: #eff6ff; color: #2563eb; font-size: 0.94em;">${linkText}</span>`
-        } else if (isSafeMarkdownHref(href)) {
-          result += `<a href="${encodeURI(href)}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline; text-underline-offset: 3px;">${linkText}</a>`
-        } else {
-          result += linkText
+        case 'link': {
+          const linkText = escapeHtml(token.label)
+          if (parseMemoLinkUri(token.href)) {
+            result += `<span style="display: inline-block; padding: 1px 6px; border-radius: 4px; background-color: #eff6ff; color: #2563eb; font-size: 0.94em;">${linkText}</span>`
+          } else if (isSafeMarkdownHref(token.href)) {
+            result += `<a href="${encodeURI(token.href)}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline; text-underline-offset: 3px;">${linkText}</a>`
+          } else {
+            result += linkText
+          }
+          break
         }
-      } else if (match[8] !== undefined) {
-        result += `<strong style="font-weight: 600;"><em style="font-style: italic;">${escapeHtml(match[9])}</em></strong>`
-      } else if (match[10] !== undefined) {
-        result += `<strong style="font-weight: 600; color: #111827;">${escapeHtml(match[11])}</strong>`
-      } else if (match[12] !== undefined) {
-        result += `<em style="font-style: italic;">${escapeHtml(match[13])}</em>`
-      } else if (match[14] !== undefined) {
-        result += `<del style="text-decoration: line-through; color: #9ca3af;">${escapeHtml(match[15])}</del>`
-      } else if (match[16] !== undefined) {
-        result += `<mark style="padding: 1px 4px; border-radius: 3px; background-color: #fef08a; color: #111827;">${escapeHtml(match[17])}</mark>`
+        case 'br':
+          result += '<br />'
+          break
+        case 'bold-italic':
+          result += `<strong style="font-weight: 600;"><em style="font-style: italic;">${renderInlineTokensHtml(token.children)}</em></strong>`
+          break
+        case 'bold':
+          result += `<strong style="font-weight: 600; color: #111827;">${renderInlineTokensHtml(token.children)}</strong>`
+          break
+        case 'italic':
+          result += `<em style="font-style: italic;">${renderInlineTokensHtml(token.children)}</em>`
+          break
+        case 'del':
+          result += `<del style="text-decoration: line-through; color: #9ca3af;">${renderInlineTokensHtml(token.children)}</del>`
+          break
+        case 'mark':
+          result += `<mark style="padding: 1px 4px; border-radius: 3px; background-color: #fef08a; color: #111827;">${renderInlineTokensHtml(token.children)}</mark>`
+          break
       }
-      lastIndex = inlineRegex.lastIndex
-    }
-    if (lastIndex < text.length) {
-      result += escapeHtml(text.slice(lastIndex))
     }
     return result
+  }
+
+  function renderInlineHtml(text: string): string {
+    return renderInlineTokensHtml(parseInlineMarkdown(text))
   }
 
   function renderBlocksHtml(blockList: MarkdownBlock[]): string {

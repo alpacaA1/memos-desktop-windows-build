@@ -1,6 +1,6 @@
-import { projectSyncJournal, type SyncChange, type SyncRecord, type SyncRecordKind } from './sync-journal'
+import { isKnownSyncRecordKind, projectSyncJournal, type JournalChange, type SyncChange, type SyncRecord, type SyncRecordKind } from './sync-journal'
 
-export const RECORD_LABELS = { memo: 'Memo', todo: 'Todo', plan: 'Plan', tag: '标签' } as const
+export const RECORD_LABELS = { memo: 'Memo', todo: 'Todo', plan: 'Plan', tag: '标签', place: '足迹地点', visit: '足迹打卡' } as const
 export interface RecordHistory {
   kind: SyncRecordKind
   recordId: string
@@ -18,6 +18,11 @@ export function recordTitle(kind: SyncRecordKind, value?: SyncRecord[SyncRecordK
   if (kind === 'memo') return (value as SyncRecord['memo']).body.split('\n')[0].replace(/^[-*#\s]+/, '').trim() || '无标题 Memo'
   if (kind === 'todo') return (value as SyncRecord['todo']).text
   if (kind === 'plan') return (value as SyncRecord['plan']).title
+  if (kind === 'place') return (value as SyncRecord['place']).name
+  if (kind === 'visit') {
+    const visit = value as SyncRecord['visit']
+    return visit.text?.trim() || `${visit.date} 打卡`
+  }
   return (value as SyncRecord['tag']).name
 }
 
@@ -39,7 +44,7 @@ export function isRecordOlderThanDays(record: RecordHistory, days: number, nowMs
 }
 
 /** Derive history from validated immutable events; synthetic conflict copies are never records here. */
-export function journalHistory(changes: SyncChange[]): RecordHistory[] {
+export function journalHistory(changes: JournalChange[]): RecordHistory[] {
   const projection = projectSyncJournal(changes)
   if (!projection.complete) throw new Error('本地记录日志不完整')
   const parentIds = new Set(changes.flatMap((change) => change.parents))
@@ -47,9 +52,10 @@ export function journalHistory(changes: SyncChange[]): RecordHistory[] {
   const conflicts = new Set(projection.records.filter((record) => record.conflictOf).map((record) => `${record.kind}\0${record.conflictOf}`))
   const groups = new Map<string, SyncChange[]>()
   for (const change of changes) {
+    if (!isKnownSyncRecordKind(change.kind)) continue
     const key = `${change.kind}\0${change.recordId}`
     const list = groups.get(key) || []
-    list.push(change); groups.set(key, list)
+    list.push(change as SyncChange); groups.set(key, list)
   }
   return [...groups.values()].map((versions) => {
     const first = versions[0]

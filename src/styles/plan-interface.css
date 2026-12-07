@@ -155,7 +155,7 @@
 
 .plan-filter-chip.is-active {
   background: var(--interactive);
-  color: #fff;
+  color: var(--primary-foreground);
   font-weight: 600;
 }
 

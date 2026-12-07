@@ -27,6 +27,7 @@ mod webdav_photos;
 mod webdav_upload;
 mod webdav_credentials;
 mod cloudflare_sync;
+mod footprint_net;
 #[cfg(not(target_os = "android"))]
 mod webdav_proxy;
 #[cfg(not(target_os = "android"))]
@@ -258,6 +259,9 @@ fn backup_photos(snapshot: &serde_json::Value) -> Result<Vec<BackupPhotoInfo>, S
         || ["savedMemos", "todoItems", "planItems", "planTags"]
             .iter()
             .any(|key| !snapshot.get(*key).is_some_and(serde_json::Value::is_array))
+        || ["placeItems", "visitItems"]
+            .iter()
+            .any(|key| snapshot.get(*key).is_some_and(|value| !value.is_array()))
     {
         return Err("备份数据格式无效".into());
     }
@@ -1591,6 +1595,8 @@ pub fn run() {
             global_shortcuts::set_capture_shortcuts,
             global_shortcuts::set_capture_shortcut_recording,
             url_import::import_url_markdown,
+            footprint_net::expand_map_short_url,
+            footprint_net::search_amap_poi,
             local_update::check_local_update,
             local_update::install_local_update,
             memo_export::get_default_export_dir,

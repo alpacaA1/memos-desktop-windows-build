@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createPhotoChecksum, deletePlanPhoto, getPlanPhoto, listPlanPhotos, migratePlanPhotosFromBackup, savePlanPhoto } from './plan-photos'
+import { createPhotoChecksum, deletePlanPhoto, getPlanPhoto, listPlanPhotos, migratePlanPhotosFromBackup, prepareImageFile, savePlanPhoto } from './plan-photos'
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), remove: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
@@ -174,6 +174,17 @@ describe('local display previews', () => {
     expect((await getPlanPhotoForDisplay('preview-photo', true))?.type).toBe('image/jpeg')
     expect(native.get('preview-photo')!.bytes).toEqual(Array(1024).fill(7))
   })
+
+  it('falls back to original blob when thumbnail canvas generation fails instead of throwing', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback) {
+      callback(null)
+    })
+    const { getPlanPhotoForDisplay } = await import('./plan-photos')
+    const blob = await getPlanPhotoForDisplay('preview-photo', true)
+    expect(blob).not.toBeNull()
+    expect(blob?.size).toBe(1024)
+    expect(blob?.type).toBe('image/png')
+  })
 })
 
 describe('native immutable photo storage', () => {
@@ -277,5 +288,38 @@ describe('native immutable photo storage', () => {
     await deletePlanPhoto(id)
     expect(await getPlanPhoto(id)).toBeNull()
     expect(mocks.invoke).not.toHaveBeenCalled()
+  })
+
+  it('reads an Android content:// File once before IPC without calling slice() and infers lowercase MIME', async () => {
+    const payload = new Uint8Array(600 * 1024).map((_, i) => (i * 13) % 256)
+    const rawFile = new File([payload], 'IMG_001.JPG', { type: '' })
+    let reads = 0
+    rawFile.arrayBuffer = async () => {
+      reads += 1
+      if (reads > 1) {
+        throw new DOMException(
+          'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+          'NotReadableError',
+        )
+      }
+      return payload.buffer.slice(0)
+    }
+    rawFile.slice = () => {
+      throw new DOMException(
+        'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+        'NotReadableError',
+      )
+    }
+
+    const prepared = await prepareImageFile(rawFile)
+    expect(prepared.mimeType).toBe('image/jpeg')
+    expect(reads).toBe(1)
+
+    const id = await savePlanPhoto(prepared.file, prepared.bytes)
+    expect(reads).toBe(1)
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'append_local_photo').map(([, args]) => args.offset)).toEqual([0, 262144, 524288])
+    const saved = await getPlanPhoto(id)
+    expect(saved?.type).toBe('image/jpeg')
+    expect(new Uint8Array(await saved!.arrayBuffer())).toEqual(payload)
   })
 })

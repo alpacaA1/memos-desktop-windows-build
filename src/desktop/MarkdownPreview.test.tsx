@@ -200,4 +200,47 @@ describe('MarkdownPreview', () => {
     expect(richHtml).toContain('>重点高亮</mark>')
     expect(richHtml).toContain('x = y = z')
   })
+
+  it('renders PRD revision <mark>, nested inline formatting, <del>, and <br> safely', async () => {
+    const body = [
+      '1. <mark>本次任务使用启动时选定的参数。</mark><mark>纯水浸泡联调基准为 **90 秒**，字段 `soak_sec`。</mark>',
+      '2. <del>旧上报策略</del><mark onclick="alert(1)">设备先保存本机记录，再上报云端。</mark>',
+      '3. 保留 `<mark>示例源码</mark>` 与 <script>alert(1)</script>',
+      '',
+      '| 参数 | 说明 |',
+      '| :--- | :--- |',
+      '| 时长 | <mark>固定 90 秒</mark><br>原稿 0–600 秒 |',
+    ].join('\n')
+
+    await act(async () => {
+      root.render(<MarkdownPreview title="PRD 修订" body={body} findQuery="90 秒" activeMatchIndex={0} />)
+    })
+
+    const listItems = container.querySelectorAll('ol.memo-md-list > li')
+    expect(listItems).toHaveLength(3)
+
+    const marks = container.querySelectorAll('mark.memo-md-mark')
+    expect(marks).toHaveLength(4)
+    expect(marks[0].textContent).toBe('本次任务使用启动时选定的参数。')
+    expect(marks[1].querySelector('strong')?.textContent).toBe('90 秒')
+    expect(marks[1].querySelector('code.memo-md-inline-code')?.textContent).toBe('soak_sec')
+    expect(marks[2].getAttribute('onclick')).toBeNull()
+    expect(marks[2].textContent).toBe('设备先保存本机记录，再上报云端。')
+
+    const del = container.querySelector('del')
+    expect(del?.textContent).toBe('旧上报策略')
+
+    const tableCell = container.querySelector('tbody td:nth-child(2)')
+    expect(tableCell?.querySelector('mark.memo-md-mark')?.textContent).toBe('固定 90 秒')
+    expect(tableCell?.querySelector('br')).toBeTruthy()
+
+    const inlineCodes = Array.from(container.querySelectorAll('code.memo-md-inline-code')).map((el) => el.textContent)
+    expect(inlineCodes).toContain('<mark>示例源码</mark>')
+    expect(container.querySelector('script')).toBeNull()
+    expect(listItems[2].textContent).toContain('<script>alert(1)</script>')
+
+    const findMarks = container.querySelectorAll('mark.memo-find-mark')
+    expect(findMarks).toHaveLength(2)
+    expect(findMarks[0].textContent).toBe('90 秒')
+  })
 })

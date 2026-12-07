@@ -116,4 +116,33 @@ describe('memo-export', () => {
     expect(md).toContain('tags: [生活, 随笔]')
     expect(md).toContain('积极浪漫化我们的生活')
   })
+
+  it('exports <mark>, nested formatting, <del>, and <br> cleanly and strips tags from TOC', () => {
+    const prdMemo: SavedMemoEntry = {
+      ...sampleMemo,
+      body: [
+        '纯水浸泡 PRD',
+        '',
+        '## <mark>一、参数与**联调**基准</mark>',
+        '1. <mark>固定时长 **90 秒**，字段 `soak_sec`</mark><del>原稿 600 秒</del>',
+        '',
+        '## 二、<del>旧</del>字段说明',
+        '| 字段 | 说明 |',
+        '| :--- | :--- |',
+        '| soak_sec | <mark>默认 90</mark><br>待确认 |',
+      ].join('\n'),
+    }
+
+    const html = buildExportHtml({
+      memo: prdMemo,
+      options: DEFAULT_MEMO_EXPORT_OPTIONS,
+      renderMode: 'html',
+    })
+
+    expect(html).toContain('<span>一、参数与联调基准</span></a>')
+    expect(html).toContain('<span>二、旧字段说明</span></a>')
+    expect(html).not.toContain('&lt;mark&gt;')
+    expect(html).toContain('<mark>固定时长 <strong>90 秒</strong>，字段 <code class="inline-code">soak_sec</code></mark><del>原稿 600 秒</del>')
+    expect(html).toContain('<mark>默认 90</mark><br />待确认')
+  })
 })

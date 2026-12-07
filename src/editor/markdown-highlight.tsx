@@ -9,6 +9,7 @@ export type HighlightTokenKind =
   | 'inline-code'
   | 'code-block'
   | 'bold'
+  | 'del'
   | 'mark'
   | 'link'
   | 'memo-ref'
@@ -18,34 +19,44 @@ export interface HighlightSegment {
   kind: HighlightTokenKind
 }
 
-const INLINE_PATTERN = /(`[^`\n]+`|\*\*[^*\n]+\*\*|==[^=\n]+(?:=[^=\n]+)*==|\[[^\]\n]+\]\([^)\n]+\))/g
+const INLINE_PATTERN =
+  /(`[^`\n]+`)|(<br\s*\/?>)|(<mark(?:\s[^>\n]*)?>)((?:(?!<\/?mark(?:\s[^>\n]*)?>)[^\n])+)(<\/mark\s*>)|(<del(?:\s[^>\n]*)?>)((?:(?!<\/?del(?:\s[^>\n]*)?>)[^\n])+)(<\/del\s*>)|(\*\*[^*\n]+\*\*)|(~~[^~\n]+~~)|(==[^=\n]+(?:=[^=\n]+)*==)|(\[[^\]\n]+\]\([^)\n]+\))/gi
 const MEMO_REF_TOKEN_PATTERN = /^\[[^\]\n]+\]\(memo:\/\/[^)\s]+\)$/
 
-function tokenizeInline(text: string): HighlightSegment[] {
+function tokenizeInline(text: string, defaultKind: HighlightTokenKind = 'plain'): HighlightSegment[] {
   const segments: HighlightSegment[] = []
   let lastIndex = 0
   INLINE_PATTERN.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = INLINE_PATTERN.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      segments.push({ text: text.slice(lastIndex, match.index), kind: 'plain' })
+      segments.push({ text: text.slice(lastIndex, match.index), kind: defaultKind })
     }
-    const token = match[0]
-    if (token.startsWith('`')) {
-      segments.push({ text: token, kind: 'inline-code' })
-    } else if (token.startsWith('**')) {
-      segments.push({ text: token, kind: 'bold' })
-    } else if (token.startsWith('==')) {
-      segments.push({ text: token, kind: 'mark' })
-    } else if (MEMO_REF_TOKEN_PATTERN.test(token)) {
-      segments.push({ text: token, kind: 'memo-ref' })
-    } else {
-      segments.push({ text: token, kind: 'link' })
+    if (match[1] !== undefined) {
+      segments.push({ text: match[1], kind: 'inline-code' })
+    } else if (match[2] !== undefined) {
+      segments.push({ text: match[2], kind: 'marker' })
+    } else if (match[3] !== undefined) {
+      segments.push({ text: match[3], kind: 'marker' })
+      segments.push({ text: match[4], kind: 'mark' })
+      segments.push({ text: match[5], kind: 'marker' })
+    } else if (match[6] !== undefined) {
+      segments.push({ text: match[6], kind: 'marker' })
+      segments.push({ text: match[7], kind: 'del' })
+      segments.push({ text: match[8], kind: 'marker' })
+    } else if (match[9] !== undefined) {
+      segments.push({ text: match[9], kind: 'bold' })
+    } else if (match[10] !== undefined) {
+      segments.push({ text: match[10], kind: 'del' })
+    } else if (match[11] !== undefined) {
+      segments.push({ text: match[11], kind: 'mark' })
+    } else if (match[12] !== undefined) {
+      segments.push({ text: match[12], kind: MEMO_REF_TOKEN_PATTERN.test(match[12]) ? 'memo-ref' : 'link' })
     }
-    lastIndex = match.index + token.length
+    lastIndex = match.index + match[0].length
   }
   if (lastIndex < text.length) {
-    segments.push({ text: text.slice(lastIndex), kind: 'plain' })
+    segments.push({ text: text.slice(lastIndex), kind: defaultKind })
   }
   return segments
 }
@@ -72,14 +83,14 @@ export function tokenizeMarkdownHighlight(text: string): HighlightSegment[] {
       const headingMatch = line.match(/^(\s*#{1,6}\s+)(.*)$/)
       if (headingMatch) {
         segments.push({ text: headingMatch[1], kind: 'marker' })
-        if (headingMatch[2]) segments.push({ text: headingMatch[2], kind: 'heading' })
+        if (headingMatch[2]) segments.push(...tokenizeInline(headingMatch[2], 'heading'))
       } else if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
         segments.push({ text: line, kind: 'marker' })
       } else {
         const quoteMatch = line.match(/^(\s*>\s?)(.*)$/)
         if (quoteMatch) {
           segments.push({ text: quoteMatch[1], kind: 'marker' })
-          if (quoteMatch[2]) segments.push({ text: quoteMatch[2], kind: 'quote' })
+          if (quoteMatch[2]) segments.push(...tokenizeInline(quoteMatch[2], 'quote'))
         } else if (line.length > 0) {
           segments.push(...tokenizeInline(line))
         }

@@ -3,13 +3,13 @@
  * 暖中性色、紧凑密度、亮色/暗色双主题
  */
 
-/* ─── 亮色模式（妙言官方 theme-light.css 暖纸白 + 墨绿点缀） ─── */
+/* ─── 亮色模式（妙言官方 theme-light.css 暖纸白 + 石墨主色，绿色仅作成功状态） ─── */
 :root {
   --background: #F5F4ED;
   --foreground: #1d1d1b;
   --card: #FDFCF9;
   --card-foreground: #1d1d1b;
-  --primary: #1C5D33;
+  --primary: #33312D;
   --primary-foreground: #FDFCF9;
   --secondary: #F5F4ED;
   --secondary-foreground: #6B6A64;
@@ -21,8 +21,10 @@
   --destructive-foreground: #FDFCF9;
   --border: #E8E6DC;
   --input: #DDD9CD;
-  --ring: #1C5D33;
-  --interactive: #1C5D33;
+  --ring: #33312D;
+  --interactive: #33312D;
+  --primary-soft: rgba(51, 49, 45, 0.07);
+  --selection: rgba(51, 49, 45, 0.14);
   --interactive-soft: #EFECE3;
   --success: #1C5D33;
   --success-soft: rgba(28, 93, 51, 0.12);
@@ -45,13 +47,13 @@
   --transition-normal: 200ms ease;
 }
 
-/* ─── 暗色模式（妙言官方 theme-dark.css 深暖炭灰 + 柔青点缀） ─── */
+/* ─── 暗色模式（妙言官方 theme-dark.css 深暖炭灰 + 米白主色，青绿仅作成功状态） ─── */
 :root[data-theme="dark"] {
   --background: #1E1D1B;
   --foreground: #D6D1C6;
   --card: #1E1D1B;
   --card-foreground: #D6D1C6;
-  --primary: #54C59F;
+  --primary: #E4DFD3;
   --primary-foreground: #1E1D1B;
   --secondary: #282724;
   --secondary-foreground: #B5B1A7;
@@ -63,8 +65,10 @@
   --destructive-foreground: #D6D1C6;
   --border: #3A3936;
   --input: #4A4843;
-  --ring: #54C59F;
-  --interactive: #54C59F;
+  --ring: #E4DFD3;
+  --interactive: #E4DFD3;
+  --primary-soft: rgba(228, 223, 211, 0.10);
+  --selection: rgba(228, 223, 211, 0.20);
   --interactive-soft: #2F2E2B;
   --success: #54C59F;
   --success-soft: rgba(84, 197, 159, 0.14);

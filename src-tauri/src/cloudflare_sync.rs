@@ -462,16 +462,9 @@ fn upload_event_photos(
     photo_root: Option<&Path>,
     event: &serde_json::Value,
 ) -> Result<(), String> {
-    if matches!(event["kind"].as_str(), Some("plan" | "memo")) && event["operation"] == "put" {
-        if event["kind"] == "plan" || event["value"].get("photoIds").is_some() {
-            for id in event["value"]["photoIds"]
-                .as_array()
-                .ok_or("照片列表无效")?
-            {
-                let photo_root = photo_root.ok_or("此记录引用了照片，须先完成原图上传与校验")?;
-                upload_photo(client, photo_root, id.as_str().ok_or("照片 ID 无效")?)?;
-            }
-        }
+    for id in sync_queue::event_photo_ids(event)? {
+        let photo_root = photo_root.ok_or("此记录引用了照片，须先完成原图上传与校验")?;
+        upload_photo(client, photo_root, id)?;
     }
     Ok(())
 }
@@ -715,17 +708,9 @@ pub(crate) fn pull_at(
 
     let mut seen = HashSet::new();
     for event in &downloaded {
-        if matches!(event["kind"].as_str(), Some("plan" | "memo")) && event["operation"] == "put" {
-            if event["kind"] == "plan" || event["value"].get("photoIds").is_some() {
-                for id in event["value"]["photoIds"]
-                    .as_array()
-                    .ok_or("照片列表无效")?
-                {
-                    let id = id.as_str().ok_or("照片 ID 无效")?;
-                    if seen.insert(id.to_string()) {
-                        download_photo(client, photos_root, id)?;
-                    }
-                }
+        for id in sync_queue::event_photo_ids(event)? {
+            if seen.insert(id.to_string()) {
+                download_photo(client, photos_root, id)?;
             }
         }
     }
@@ -1098,6 +1083,205 @@ mod tests {
         // Fresh device-two pulling only from Cloudflare should receive both device-old-1 and device-one-1 without missing parent error
         let pull = pull_at(&q2, &s2, &mut worker, &p2, || Ok(true)).unwrap();
         assert_eq!(pull.imported, 2);
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn stage0_preserves_and_backfills_unknown_record_kinds_with_photos() {
+        let base = std::env::temp_dir().join(format!(
+            "memos-cf-stage0-unknown-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let q_old = base.join("q_old");
+        let p_old = base.join("p_old");
+        let q_fresh = base.join("q_fresh");
+        let p_fresh = base.join("p_fresh");
+        let b1 = base.join("b1");
+        let b2 = base.join("b2");
+        let empty = serde_json::json!({"savedMemos":[],"todoItems":[],"planItems":[],"planTags":[]});
+        let s_old = SyncQueueState::default();
+        let s_fresh = SyncQueueState::default();
+        sync_queue::initialize_at(&q_old, &s_old, "device-stage0", "backup-1", empty.clone(), vec![], serde_json::json!([])).unwrap();
+        sync_queue::initialize_at(&q_fresh, &s_fresh, "device-fresh", "backup-2", empty, vec![], serde_json::json!([])).unwrap();
+
+        let snap = serde_json::json!({"format":"memos-local-backup-v1","createdAt":"2026-12-05T00:00:00Z","savedMemos":[],"todoItems":[],"planItems":[],"planTags":[],"photos":[]});
+        let bid1 = crate::begin_backup_at(&b1, &base.join("src1"), snap.clone()).unwrap();
+        crate::finish_backup_at(&b1, &bid1).unwrap();
+        photo_store::import_backup_at(&p_old, &b1, &bid1).unwrap();
+        let bid2 = crate::begin_backup_at(&b2, &base.join("src2"), snap).unwrap();
+        crate::finish_backup_at(&b2, &bid2).unwrap();
+        photo_store::import_backup_at(&p_fresh, &b2, &bid2).unwrap();
+
+        // Stage 0 client still blocks creating unknown record kinds locally.
+        let forbidden_local = SyncDraft {
+            kind: "future_item".into(),
+            record_id: "future-local".into(),
+            parents: vec![],
+            operation: "put".into(),
+            value: Some(serde_json::json!({"id": "future-local", "title": "未来类型"})),
+        };
+        assert!(sync_queue::validate_draft(&forbidden_local).is_err());
+        assert!(sync_queue::validate_journal_draft(&forbidden_local).is_ok());
+        assert!(sync_queue::validate_journal_draft(&SyncDraft {
+            kind: "../evil".into(),
+            ..forbidden_local.clone()
+        }).is_err());
+        assert!(sync_queue::validate_journal_draft(&SyncDraft {
+            kind: "future_visit".into(),
+            record_id: "v-bad".into(),
+            parents: vec![],
+            operation: "put".into(),
+            value: Some(serde_json::json!({"id": "v-bad", "photoIds": ["../bad"]})),
+        }).is_err());
+
+        // Simulate a newer client uploading place + visit (with a photo) + memo to Cloudflare.
+        let mut worker = MockWorker::default();
+        let photo_bytes = b"suzhou-visit-photo-bytes".to_vec();
+        let mut h = 0xcbf29ce484222325_u64;
+        for b in &photo_bytes {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+        }
+        let chunk_resp = worker
+            .request(
+                "PUT",
+                "/v1/photos/photo-visit-1/chunks/0",
+                Some(&photo_bytes),
+                "application/octet-stream",
+            )
+            .unwrap();
+        assert_eq!(chunk_resp.status, 201);
+        let photo_meta = serde_json::json!({
+            "id": "photo-visit-1",
+            "mimeType": "image/jpeg",
+            "size": photo_bytes.len(),
+            "chunkCount": 1,
+            "checksum": format!("{h:016x}"),
+        });
+        let commit_photo = worker
+            .request(
+                "POST",
+                "/v1/photos/photo-visit-1/commit",
+                Some(&serde_json::to_vec(&photo_meta).unwrap()),
+                "application/json",
+            )
+            .unwrap();
+        assert_eq!(commit_photo.status, 201);
+
+        let place_event = serde_json::json!({
+            "version": 1,
+            "deviceId": "device-v2",
+            "sequence": 1,
+            "changeId": "device-v2-1",
+            "kind": "place",
+            "recordId": "place-sz-1",
+            "parents": [],
+            "operation": "put",
+            "value": {
+                "id": "place-sz-1",
+                "name": "苏州博物馆",
+                "city": "suzhou",
+                "area": "姑苏区",
+                "lat": 31.323123,
+                "lng": 120.627890,
+                "source": "gps",
+                "tagIds": [],
+                "createdAt": "2026-12-05T10:00:00Z",
+                "updatedAt": "2026-12-05T10:00:00Z"
+            }
+        });
+        let visit_event = serde_json::json!({
+            "version": 1,
+            "deviceId": "device-v2",
+            "sequence": 2,
+            "changeId": "device-v2-2",
+            "kind": "visit",
+            "recordId": "visit-sz-1",
+            "parents": [],
+            "operation": "put",
+            "value": {
+                "id": "visit-sz-1",
+                "placeId": "place-sz-1",
+                "date": "2026-12-05",
+                "text": "冬日午后看片石假山",
+                "photoIds": ["photo-visit-1"],
+                "companion": "solo",
+                "createdAt": "2026-12-05T10:05:00Z",
+                "updatedAt": "2026-12-05T10:05:00Z"
+            }
+        });
+        let memo_event = serde_json::json!({
+            "version": 1,
+            "deviceId": "device-v2",
+            "sequence": 3,
+            "changeId": "device-v2-3",
+            "kind": "memo",
+            "recordId": "memo-sz-1",
+            "parents": [],
+            "operation": "put",
+            "value": {
+                "id": "memo-sz-1",
+                "path": "memo-sz-1.md",
+                "body": "在苏州散步",
+                "tags": [],
+                "savedAt": "2026-12-05T10:10:00Z"
+            }
+        });
+        for (seq, event) in [(1, &place_event), (2, &visit_event), (3, &memo_event)] {
+            let put_resp = worker
+                .request(
+                    "PUT",
+                    &format!("/v1/events/device-v2/{seq}"),
+                    Some(&serde_json::to_vec(event).unwrap()),
+                    "application/json",
+                )
+                .unwrap();
+            assert_eq!(put_resp.status, 201);
+        }
+        let head_resp = worker
+            .request(
+                "POST",
+                "/v1/heads/device-v2",
+                Some(&serde_json::to_vec(&serde_json::json!({"sequence": 3})).unwrap()),
+                "application/json",
+            )
+            .unwrap();
+        assert_eq!(head_resp.status, 200);
+
+        // Stage 0 client pulls all 3 events + the visit photo without error.
+        let pull = pull_at(&q_old, &s_old, &mut worker, &p_old, || Ok(true)).unwrap();
+        assert_eq!(pull.imported, 3);
+        assert_eq!(pull.memo_ids, vec!["memo-sz-1".to_string()]);
+        assert_eq!(
+            photo_store::original_bytes_at(&p_old, "photo-visit-1").unwrap().1,
+            photo_bytes
+        );
+
+        // Committed remote events keep place & visit verbatim, and weekly snapshot projection includes placeItems & visitItems.
+        let committed = remote_journal::committed_events_at(&q_old).unwrap();
+        assert_eq!(committed, vec![place_event.clone(), visit_event.clone(), memo_event.clone()]);
+        let view = sync_queue::view_at(&q_old).unwrap();
+        let snapshot_records = crate::periodic_backup::records_at(&view).unwrap();
+        assert_eq!(snapshot_records["savedMemos"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot_records["placeItems"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot_records["visitItems"].as_array().unwrap().len(), 1);
+
+        // Backfilling from Stage 0 client to a fresh Cloudflare worker preserves unknown events & photo verbatim.
+        let mut fresh_worker = MockWorker::default();
+        // Clear cached remote heads on q_old so backfill checks the new worker.
+        let _ = fs::remove_file(cf_remote_heads_path(&q_old));
+        upload_at(&q_old, &s_old, &mut fresh_worker, Some(&p_old), || Ok(true)).unwrap();
+        let pull_fresh = pull_at(&q_fresh, &s_fresh, &mut fresh_worker, &p_fresh, || Ok(true)).unwrap();
+        assert_eq!(pull_fresh.imported, 3);
+        assert_eq!(
+            remote_journal::committed_events_at(&q_fresh).unwrap(),
+            vec![place_event, visit_event, memo_event]
+        );
+        assert_eq!(
+            photo_store::original_bytes_at(&p_fresh, "photo-visit-1").unwrap().1,
+            photo_bytes
+        );
 
         let _ = fs::remove_dir_all(base);
     }

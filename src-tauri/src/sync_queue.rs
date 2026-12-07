@@ -450,12 +450,108 @@ fn valid_record(kind: &str, value: &serde_json::Value) -> bool {
                     .as_f64()
                     .is_some_and(|hue| hue.is_finite() && (0.0..=360.0).contains(&hue))
         }
+        "place" => {
+            string("name").is_some_and(|name| !name.trim().is_empty())
+                && string_array("tagIds", safe_record_id)
+                && string("city").is_some_and(|city| !city.trim().is_empty() && city.len() <= 64)
+                && optional_string("area")
+                && value["lat"]
+                    .as_f64()
+                    .is_some_and(|lat| lat.is_finite() && (-90.0..=90.0).contains(&lat))
+                && value["lng"]
+                    .as_f64()
+                    .is_some_and(|lng| lng.is_finite() && (-180.0..=180.0).contains(&lng))
+                && string("source")
+                    .is_some_and(|source| ["gps", "search", "link", "manual"].contains(&source))
+                && (value.get("accuracyM").is_none()
+                    || value["accuracyM"]
+                        .as_f64()
+                        .is_some_and(|acc| acc.is_finite() && acc >= 0.0))
+                && optional_string("note")
+                && (value.get("mergedInto").is_none()
+                    || string("mergedInto").is_some_and(|target| {
+                        safe_record_id(target) && Some(target) != string("id")
+                    }))
+                && timestamp("createdAt")
+                && timestamp("updatedAt")
+        }
+        "visit" => {
+            string("placeId").is_some_and(safe_record_id)
+                && string("date").is_some_and(valid_date)
+                && optional_string("text")
+                && string_array("photoIds", safe_id)
+                && string("companion")
+                    .is_some_and(|companion| ["undecided", "solo", "together"].contains(&companion))
+                && (value.get("planId").is_none() || string("planId").is_some_and(safe_record_id))
+                && timestamp("createdAt")
+                && timestamp("updatedAt")
+        }
         _ => false,
     }
 }
 
-pub(crate) fn validate_draft(draft: &SyncDraft) -> Result<(), String> {
-    if !["memo", "todo", "plan", "tag"].contains(&draft.kind.as_str())
+pub(crate) fn is_known_kind(kind: &str) -> bool {
+    matches!(kind, "memo" | "todo" | "plan" | "tag" | "place" | "visit")
+}
+
+pub(crate) fn safe_kind(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= 32
+        && kind.as_bytes()[0].is_ascii_lowercase()
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+}
+
+fn valid_unknown_record(value: &serde_json::Value) -> bool {
+    if !value.is_object() {
+        return false;
+    }
+    if let Some(photo_ids) = value.get("photoIds") {
+        let Some(array) = photo_ids.as_array() else {
+            return false;
+        };
+        if !array.iter().all(|item| item.as_str().is_some_and(safe_id)) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn event_photo_ids(event: &serde_json::Value) -> Result<Vec<&str>, String> {
+    if event["operation"] != "put" {
+        return Ok(Vec::new());
+    }
+    let kind = event["kind"].as_str().unwrap_or("");
+    let requires_photos = matches!(kind, "plan" | "visit");
+    let has_photo_field = event["value"].get("photoIds").is_some();
+    if !requires_photos && !has_photo_field {
+        return Ok(Vec::new());
+    }
+    if matches!(kind, "todo" | "tag" | "place") {
+        return Ok(Vec::new());
+    }
+    let array = event["value"]["photoIds"]
+        .as_array()
+        .ok_or("照片列表无效")?;
+    let mut ids = Vec::with_capacity(array.len());
+    for item in array {
+        let id = item.as_str().ok_or("照片 ID 无效")?;
+        if !safe_id(id) {
+            return Err("照片 ID 无效".into());
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+fn validate_draft_with_policy(draft: &SyncDraft, allow_unknown_kind: bool) -> Result<(), String> {
+    let valid_kind = if allow_unknown_kind {
+        safe_kind(&draft.kind)
+    } else {
+        is_known_kind(&draft.kind)
+    };
+    if !valid_kind
         || !safe_record_id(&draft.record_id)
         || draft.parents.len() > 16
         || draft.parents.iter().any(|parent| !safe_id(parent))
@@ -479,17 +575,28 @@ pub(crate) fn validate_draft(draft: &SyncDraft) -> Result<(), String> {
         {
             return Err("本地变更的记录 ID 不一致".into());
         }
-        if !draft
-            .value
-            .as_ref()
-            .is_some_and(|value| valid_record(&draft.kind, value))
-        {
+        let valid = draft.value.as_ref().is_some_and(|value| {
+            if is_known_kind(&draft.kind) {
+                valid_record(&draft.kind, value)
+            } else {
+                valid_unknown_record(value)
+            }
+        });
+        if !valid {
             return Err("本地记录字段无效".into());
         }
     } else if draft.value.is_some() {
         return Err("删除变更不能包含记录正文".into());
     }
     Ok(())
+}
+
+pub(crate) fn validate_draft(draft: &SyncDraft) -> Result<(), String> {
+    validate_draft_with_policy(draft, false)
+}
+
+pub(crate) fn validate_journal_draft(draft: &SyncDraft) -> Result<(), String> {
+    validate_draft_with_policy(draft, true)
 }
 
 pub(crate) fn queue_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -707,7 +814,7 @@ fn read_changes_at_dir(
         }
         let draft: SyncDraft = serde_json::from_value(event.clone())
             .map_err(|error| format!("本地同步日志格式无效: {error}"))?;
-        validate_draft(&draft)?;
+        validate_journal_draft(&draft)?;
         let marker = root.join(ack_dir).join(format!("{sequence:020}.ok"));
         let uploaded = if marker.exists() {
             if fs::read(marker).map_err(|error| error.to_string())? != b"uploaded" {
@@ -1022,10 +1129,12 @@ pub(crate) fn validate_migration(
     let mappings = mappings.as_array().ok_or("旧 ID 映射无效")?;
     let mut remapped = std::collections::HashMap::new();
     let kinds = [
-        ("memo", "savedMemos"),
-        ("todo", "todoItems"),
-        ("plan", "planItems"),
-        ("tag", "planTags"),
+        ("memo", "savedMemos", true),
+        ("todo", "todoItems", true),
+        ("plan", "planItems", true),
+        ("tag", "planTags", true),
+        ("place", "placeItems", false),
+        ("visit", "visitItems", false),
     ];
     for entry in mappings {
         let kind = entry["kind"].as_str().ok_or("旧 ID 映射无效")?;
@@ -1054,13 +1163,14 @@ pub(crate) fn validate_migration(
         }
     }
     let mut index = 0;
-    for (kind, key) in kinds {
-        for (position, original) in records[key]
-            .as_array()
-            .ok_or("旧数据列表无效")?
-            .iter()
-            .enumerate()
-        {
+    let empty_vec = Vec::new();
+    for (kind, key, required) in kinds {
+        let list = match records.get(key) {
+            Some(value) => value.as_array().ok_or("旧数据列表无效")?,
+            None if !required => &empty_vec,
+            None => return Err("旧数据列表无效".into()),
+        };
+        for (position, original) in list.iter().enumerate() {
             if !original.is_object() {
                 return Err("旧记录必须是对象".into());
             }
@@ -1083,7 +1193,7 @@ pub(crate) fn validate_migration(
                 .ok_or("迁移记录缺少 ID")?;
             let mut expected = original.clone();
             expected["id"] = serde_json::Value::String(id.into());
-            if kind == "plan" {
+            if kind == "plan" || kind == "place" {
                 let tags = original
                     .get("tagIds")
                     .and_then(serde_json::Value::as_array)
@@ -1098,7 +1208,28 @@ pub(crate) fn validate_migration(
                         })
                         .collect(),
                 );
+                if kind == "place" {
+                    if let Some(new) = original["mergedInto"]
+                        .as_str()
+                        .and_then(|old| remapped.get(&("place", old)))
+                    {
+                        expected["mergedInto"] = serde_json::json!(new);
+                    }
+                }
             } else if kind == "todo" {
+                if let Some(new) = original["planId"]
+                    .as_str()
+                    .and_then(|old| remapped.get(&("plan", old)))
+                {
+                    expected["planId"] = serde_json::json!(new);
+                }
+            } else if kind == "visit" {
+                if let Some(new) = original["placeId"]
+                    .as_str()
+                    .and_then(|old| remapped.get(&("place", old)))
+                {
+                    expected["placeId"] = serde_json::json!(new);
+                }
                 if let Some(new) = original["planId"]
                     .as_str()
                     .and_then(|old| remapped.get(&("plan", old)))

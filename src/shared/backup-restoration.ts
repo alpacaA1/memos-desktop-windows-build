@@ -73,7 +73,8 @@ export async function previewLocalBackup(backupId: string): Promise<LocalBackupP
     photos.add(photo.id)
   }
   if (preview.snapshot.planItems.some((plan) => plan.photoIds.some((id) => !photos.has(id)))
-    || preview.snapshot.savedMemos.some((memo) => (memo.photoIds || []).some((id) => !photos.has(id)))) {
+    || preview.snapshot.savedMemos.some((memo) => (memo.photoIds || []).some((id) => !photos.has(id)))
+    || (preview.snapshot.visitItems || []).some((visit) => visit.photoIds.some((id) => !photos.has(id)))) {
     throw new Error('备份中缺少关联照片')
   }
   return preview

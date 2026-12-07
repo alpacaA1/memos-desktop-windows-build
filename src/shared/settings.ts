@@ -29,6 +29,7 @@ const TODO_VISIBLE_WEEKDAYS_KEY = 'memos_todo_visible_weekdays'
 const MEMO_SORT_PREFERENCE_KEY = 'memos_sort_preference'
 const MEMO_TYPOGRAPHY_KEY = 'memos_typography_preferences'
 const MEMO_FOLDERS_KEY = 'memos_folders_list'
+const FOOTPRINT_AMAP_KEY = 'memos_footprint_amap_key'
 export const TODO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const
 export const MEMO_FONT_SIZES: readonly MemoFontSize[] = [13, 14, 15, 16, 17, 18] as const
 export const FLOATING_LAUNCHER_ENABLED_KEY = 'memos_floating_launcher_enabled'
@@ -45,6 +46,23 @@ export function getDefaultSettings(): ExtensionSettings {
     localMemosDir: '~/Documents/Memos',
     blurBehavior: 'none',
   }
+}
+
+/** 本机可选的高德 Web 服务 Key（仅存本机，不进同步日志与备份） */
+export async function getAmapApiKey(): Promise<string> {
+  const result = await storage.get(FOOTPRINT_AMAP_KEY)
+  const raw = result[FOOTPRINT_AMAP_KEY]
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+export async function saveAmapApiKey(rawKey: string): Promise<string> {
+  const cleaned = rawKey.trim()
+  if (cleaned && (cleaned.length > 128 || !/^[A-Za-z0-9]+$/.test(cleaned))) {
+    throw new Error('高德 Web 服务 Key 只能包含英文字母和数字')
+  }
+  await storage.set({ [FOOTPRINT_AMAP_KEY]: cleaned })
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('memos_amap_key_changed'))
+  return cleaned
 }
 
 /** 读取设置 */

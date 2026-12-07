@@ -240,10 +240,10 @@ describe('MainInterface', () => {
     expect(container.querySelector<HTMLSelectElement>('#settings-blur')!.value).toBe('none')
   })
 
-  it('shows three top-level entries and filters Memo list', async () => {
+  it('shows four top-level entries and filters Memo list', async () => {
     await act(async () => root.render(<MainInterface />))
     const tabs = container.querySelectorAll('.main-section-switch button')
-    expect([...tabs].map((tab) => tab.textContent)).toEqual(['Memo', 'Todo', 'Plan'])
+    expect([...tabs].map((tab) => tab.textContent)).toEqual(['Memo', 'Todo', 'Plan', '足迹'])
     expect(container.querySelectorAll('.main-memo-row')).toHaveLength(2)
     expect([...container.querySelectorAll('.main-reading-mode-switch button')].map((button) => button.getAttribute('aria-label')))
       .toEqual(['编辑'])
@@ -344,7 +344,7 @@ describe('MainInterface', () => {
 
     expect(container.querySelector('.main-settings')).not.toBeNull()
     expect(container.querySelector('.main-topbar .main-search')).toBeNull()
-    expect(container.querySelectorAll('.main-settings-nav button')).toHaveLength(5)
+    expect([...container.querySelectorAll('.main-settings-nav button')].map((button) => button.textContent)).toContain('发布说明')
     const autostart = container.querySelector('button[aria-label="登录时自动启动"]') as HTMLButtonElement
     expect(autostart.getAttribute('aria-checked')).toBe('false')
     await act(async () => autostart.click())

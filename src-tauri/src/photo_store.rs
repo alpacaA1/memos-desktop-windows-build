@@ -785,6 +785,45 @@ pub(crate) fn copy_original_at(
     Ok(())
 }
 
+/// Import an already-written local temporary file (e.g. copied from Android ContentResolver)
+/// into the immutable photo store with checksum verification.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub(crate) fn import_temp_file_at(
+    root: &Path,
+    id: &str,
+    mime_type: &str,
+    source: &Path,
+    max_bytes: u64,
+) -> Result<PhotoInfo, String> {
+    regular(source, false)?;
+    let size = fs::metadata(source)
+        .map_err(|error| error.to_string())?
+        .len();
+    if size == 0 {
+        return Err("图片文件为空或无法读取".into());
+    }
+    if size > max_bytes {
+        return Err("单张照片超过允许大小限制".into());
+    }
+    let checksum = crate::file_digest(source)?;
+    let upload_id = format!(
+        "import-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    );
+    begin_at(root, &upload_id, id, size, mime_type)?;
+    let temporary = staging_path(root, &upload_id)?.join("original.blob");
+    fs::copy(source, &temporary).map_err(|error| error.to_string())?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&temporary)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    finish_at(root, &upload_id, &checksum)
+}
+
 #[tauri::command]
 pub async fn is_local_photo_migration_complete(
     app: AppHandle,
@@ -806,7 +845,7 @@ pub async fn read_local_photo_info(
 
 pub(crate) fn ensure_references(root: &Path, drafts: &[serde_json::Value]) -> Result<(), String> {
     for draft in drafts {
-        if !matches!(draft["kind"].as_str(), Some("plan" | "memo")) || draft["operation"] != "put" {
+        if !matches!(draft["kind"].as_str(), Some("plan" | "memo" | "visit")) || draft["operation"] != "put" {
             continue;
         }
         if let Some(ids) = draft["value"]["photoIds"].as_array() {
@@ -1140,6 +1179,22 @@ mod tests {
         let index_id = migration_at(&root).unwrap().unwrap().index_id;
         fs::write(root.join(format!("{index_id}.json")), b"{}").unwrap();
         assert!(store_at(&root).unwrap_err().contains("索引内容校验失败"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn import_temp_file_publishes_verified_immutable_original() {
+        let base = temp("import-temp");
+        let root = base.join("photos/v1");
+        let tmp = base.join("memos-photo-test.tmp");
+        fs::create_dir_all(&base).unwrap();
+        let bytes = vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5];
+        fs::write(&tmp, &bytes).unwrap();
+        let info = import_temp_file_at(&root, "ap-test-1", "image/jpeg", &tmp, 1024).unwrap();
+        assert_eq!(info.id, "ap-test-1");
+        assert_eq!(info.size, bytes.len() as u64);
+        assert_eq!(info.mime_type, "image/jpeg");
+        assert_eq!(single_at(&root, "ap-test-1").unwrap().photo, Some(info));
         fs::remove_dir_all(base).unwrap();
     }
 }

@@ -21,6 +21,7 @@ import {
 } from './config'
 import { storage } from './storage-adapter'
 import { getRecordList, mutateRecordList } from './local-record-store'
+import { applyGlobalUiFont, isValidLocalFontName, isValidMemoFontFamily } from './fonts'
 
 const SETTINGS_KEY = 'memos_settings'
 const CAPTURED_SELECTION_KEY = 'memos_captured_selection'
@@ -125,30 +126,58 @@ export async function saveMemoSortPreference(preference: MemoSortPreference): Pr
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('memos_sort_preference_changed'))
 }
 
-const VALID_FONT_FAMILIES: readonly MemoFontFamily[] = ['system', 'serif', 'mono']
-
 export function getDefaultMemoTypographyPreferences(): MemoTypographyPreferences {
   return { fontFamily: 'system', fontSize: 17 }
 }
 
-/** 本机 Memo 阅读与编辑字体及字号偏好。 */
+/** 本机全局界面与 Memo 阅读/编辑字体及字号偏好。 */
 export async function getMemoTypographyPreferences(): Promise<MemoTypographyPreferences> {
   const result = await storage.get(MEMO_TYPOGRAPHY_KEY)
   const raw = result[MEMO_TYPOGRAPHY_KEY]
   if (!raw || typeof raw !== 'object') return getDefaultMemoTypographyPreferences()
   const candidate = raw as Partial<MemoTypographyPreferences>
-  if (!VALID_FONT_FAMILIES.includes(candidate.fontFamily as MemoFontFamily) || !MEMO_FONT_SIZES.includes(candidate.fontSize as MemoFontSize)) {
+  if (!isValidMemoFontFamily(candidate.fontFamily) || !MEMO_FONT_SIZES.includes(candidate.fontSize as MemoFontSize)) {
     return getDefaultMemoTypographyPreferences()
   }
-  return { fontFamily: candidate.fontFamily as MemoFontFamily, fontSize: candidate.fontSize as MemoFontSize }
+  const normalizedFontFamily = (candidate.fontFamily as string).trim() as MemoFontFamily
+  const normalizedUiFont = isValidLocalFontName(candidate.uiFontFamily) ? candidate.uiFontFamily.trim() : undefined
+  return normalizedUiFont
+    ? { uiFontFamily: normalizedUiFont, fontFamily: normalizedFontFamily, fontSize: candidate.fontSize as MemoFontSize }
+    : { fontFamily: normalizedFontFamily, fontSize: candidate.fontSize as MemoFontSize }
 }
 
 export async function saveMemoTypographyPreferences(preferences: MemoTypographyPreferences): Promise<void> {
-  if (!VALID_FONT_FAMILIES.includes(preferences.fontFamily) || !MEMO_FONT_SIZES.includes(preferences.fontSize)) {
+  if (!isValidMemoFontFamily(preferences.fontFamily) || !MEMO_FONT_SIZES.includes(preferences.fontSize)) {
     throw new Error('字体或字号配置无效')
   }
-  await storage.set({ [MEMO_TYPOGRAPHY_KEY]: { fontFamily: preferences.fontFamily, fontSize: preferences.fontSize } })
+  if (preferences.uiFontFamily !== undefined && preferences.uiFontFamily !== '' && !isValidLocalFontName(preferences.uiFontFamily)) {
+    throw new Error('界面字体配置无效')
+  }
+  const normalizedFontFamily = preferences.fontFamily.trim() as MemoFontFamily
+  const normalizedUiFont = isValidLocalFontName(preferences.uiFontFamily) ? preferences.uiFontFamily.trim() : undefined
+  const next: MemoTypographyPreferences = normalizedUiFont
+    ? { uiFontFamily: normalizedUiFont, fontFamily: normalizedFontFamily, fontSize: preferences.fontSize }
+    : { fontFamily: normalizedFontFamily, fontSize: preferences.fontSize }
+  await storage.set({ [MEMO_TYPOGRAPHY_KEY]: next })
+  applyGlobalUiFont(next.uiFontFamily)
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('memos_typography_changed'))
+}
+
+/** 初始化本机全局字体并在同窗口/跨窗口变更时实时同步。 */
+export async function initFonts(): Promise<void> {
+  const sync = async () => {
+    const prefs = await getMemoTypographyPreferences()
+    applyGlobalUiFont(prefs.uiFontFamily)
+  }
+  await sync()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('memos_typography_changed', () => { void sync().catch(() => {}) })
+    window.addEventListener('storage', (event) => {
+      if (!event.key || event.key === MEMO_TYPOGRAPHY_KEY) {
+        void sync().catch(() => {})
+      }
+    })
+  }
 }
 
 /** 读取页面内悬浮入口设置 */

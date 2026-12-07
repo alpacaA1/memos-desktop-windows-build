@@ -22,6 +22,8 @@ import { BrandGlyph } from '../shared/BrandGlyph'
 import { DeleteConfirmation } from './DeleteConfirmation'
 import { CaptureShortcutSettings, type CaptureShortcutSettingsHandle } from './CaptureShortcutSettings'
 import { ChevronIcon } from './ChevronIcon'
+import { FontPicker, type FontPresetOption } from './FontPicker'
+import { DEFAULT_UI_FONT_STACK, MEMO_PRESET_FONT_STACKS, listSystemFonts, resolveMemoFontStack, resolveUiFontStack } from '../shared/fonts'
 import { BackupTransferSettings } from './BackupTransferSettings'
 import { desktopReleaseNotes } from './release-notes'
 import { activateLocalBackupRecovery, createRestorationId, listLocalBackups, previewLocalBackup, restoreLocalBackup, type LocalBackupSummary, type LocalBackupPreview, type BackupRestorationResult, type RecoveryActivationResult } from '../shared/backup-restoration'
@@ -425,6 +427,25 @@ function AboutPanel({ onMessage, onBusyChange }: { onMessage: (message: string) 
 export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, initialSection = 'general' }: SettingsInterfaceProps) {
   const [settings, setSettings] = useState<ExtensionSettings>(getDefaultSettings)
   const [typography, setTypography] = useState<MemoTypographyPreferences>(getDefaultMemoTypographyPreferences)
+  const [systemFonts, setSystemFonts] = useState<string[]>([])
+  const [systemFontsLoaded, setSystemFontsLoaded] = useState(false)
+  const [loadingSystemFonts, setLoadingSystemFonts] = useState(false)
+  const [systemFontsError, setSystemFontsError] = useState<string | null>(null)
+  const loadSystemFonts = (refresh = false) => {
+    if (loadingSystemFonts) return
+    if (systemFontsLoaded && !refresh) return
+    setLoadingSystemFonts(true)
+    setSystemFontsError(null)
+    void listSystemFonts(refresh)
+      .then((fonts) => {
+        setSystemFonts(fonts)
+        setSystemFontsLoaded(true)
+      })
+      .catch((error) => {
+        setSystemFontsError(error instanceof Error ? error.message : String(error))
+      })
+      .finally(() => setLoadingSystemFonts(false))
+  }
   const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('memos_typewriter_mode') === 'true'
@@ -907,6 +928,7 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
   const updateTypography = async (patch: Partial<MemoTypographyPreferences>, reset = false) => {
     const previous = typography
     const next = reset ? getDefaultMemoTypographyPreferences() : { ...typography, ...patch }
+    if (!next.uiFontFamily) delete next.uiFontFamily
     setTypography(next)
     try {
       await saveMemoTypographyPreferences(next)
@@ -916,6 +938,16 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
       onMessage(error instanceof Error ? error.message : '字体与字号保存失败')
     }
   }
+
+  const uiFontPresets: FontPresetOption[] = [
+    { value: '', label: '系统默认', previewFontFamily: DEFAULT_UI_FONT_STACK },
+  ]
+  const memoFontPresets: FontPresetOption[] = [
+    { value: 'system', label: '跟随界面字体（默认）', previewFontFamily: resolveUiFontStack(typography.uiFontFamily) },
+    { value: 'serif', label: '衬线阅读体', previewFontFamily: MEMO_PRESET_FONT_STACKS.serif },
+    { value: 'mono', label: '等宽代码体', previewFontFamily: MEMO_PRESET_FONT_STACKS.mono },
+  ]
+  const isDefaultTypography = !typography.uiFontFamily && typography.fontFamily === 'system' && typography.fontSize === 17
 
   return <div className="main-settings">
     <nav className="main-settings-nav" aria-label="设置分类">
@@ -981,18 +1013,42 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
 
           <div className="main-settings-subgroup">
             <h3>阅读与编辑</h3>
-            <label className="main-settings-row" htmlFor="settings-memo-font">
-              <span className="main-settings-row-copy"><span>Memo 字体</span><small>同时作用于主界面编辑与 Markdown 预览</small></span>
-              <span className="main-settings-select-wrap">
-                <select id="settings-memo-font" value={typography.fontFamily}
-                  onChange={(event) => { void updateTypography({ fontFamily: event.target.value as MemoFontFamily }) }}>
-                  <option value="system">系统无衬线（默认）</option>
-                  <option value="serif">衬线阅读体</option>
-                  <option value="mono">等宽代码体</option>
-                </select>
-                <ChevronIcon />
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy">
+                <label htmlFor="settings-ui-font">应用界面字体</label>
+                <small>作用于全局菜单、Todo、Plan、足迹与浮窗，支持从电脑本地字体选择</small>
               </span>
-            </label>
+              <FontPicker
+                id="settings-ui-font"
+                label="应用界面字体"
+                value={typography.uiFontFamily ?? ''}
+                presets={uiFontPresets}
+                systemFonts={systemFonts}
+                loading={loadingSystemFonts}
+                error={systemFontsError}
+                onOpen={() => loadSystemFonts(false)}
+                onRefresh={() => loadSystemFonts(true)}
+                onChange={(value) => { void updateTypography({ uiFontFamily: value || undefined }) }}
+              />
+            </div>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy">
+                <label htmlFor="settings-memo-font">Memo 字体</label>
+                <small>作用于主界面编辑、分屏与 Markdown 预览，可跟随界面字体或单独指定</small>
+              </span>
+              <FontPicker
+                id="settings-memo-font"
+                label="Memo 字体"
+                value={typography.fontFamily}
+                presets={memoFontPresets}
+                systemFonts={systemFonts}
+                loading={loadingSystemFonts}
+                error={systemFontsError}
+                onOpen={() => loadSystemFonts(false)}
+                onRefresh={() => loadSystemFonts(true)}
+                onChange={(value) => { void updateTypography({ fontFamily: value as MemoFontFamily }) }}
+              />
+            </div>
             <div className="main-settings-row">
               <label htmlFor="settings-memo-font-size">Memo 字号</label>
               <div className="main-settings-field-with-action">
@@ -1005,9 +1061,19 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
                   </select>
                   <ChevronIcon />
                 </span>
-                <button type="button" disabled={typography.fontFamily === 'system' && typography.fontSize === 17}
+                <button type="button" disabled={isDefaultTypography}
                   onClick={() => { void updateTypography({}, true) }}>恢复默认字体与字号</button>
               </div>
+            </div>
+            <div
+              className="main-settings-font-preview"
+              style={{
+                fontFamily: resolveMemoFontStack(typography.fontFamily),
+                fontSize: `${typography.fontSize}px`,
+              }}
+            >
+              <span className="main-settings-font-preview-tag">Memo 正文预览</span>
+              <p>随时记下灵感与日常片段 · The quick brown fox jumps over 12345.</p>
             </div>
             <div className="main-settings-row">
               <span className="main-settings-row-copy">

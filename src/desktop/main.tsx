@@ -4,6 +4,7 @@ import { DesktopApp } from './DesktopApp'
 import { MainInterface } from './MainInterface'
 import { ReturnApp } from './ReturnApp'
 import { initTheme } from '../shared/theme'
+import { initFonts } from '../shared/settings'
 import { startPeriodicBackup } from '../shared/periodic-backup'
 import { startAutoWebDavSync } from '../shared/auto-webdav-sync'
 import '../styles/theme.css'
@@ -37,4 +38,7 @@ if (rootElement) {
 
 void initTheme().catch((err) => {
   console.warn('initTheme error:', err)
+})
+void initFonts().catch((err) => {
+  console.warn('initFonts error:', err)
 })

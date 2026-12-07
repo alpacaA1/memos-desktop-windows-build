@@ -17,10 +17,12 @@ export interface MemoSortPreference {
   direction: MemoSortDirection
 }
 
-/** Memo 阅读与编辑字体、字号（本机偏好） */
-export type MemoFontFamily = 'system' | 'serif' | 'mono'
+/** Memo 阅读与编辑及全局界面字体、字号（本机偏好） */
+export type MemoFontPreset = 'system' | 'serif' | 'mono'
+export type MemoFontFamily = MemoFontPreset | (string & {})
 export type MemoFontSize = 13 | 14 | 15 | 16 | 17 | 18
 export interface MemoTypographyPreferences {
+  uiFontFamily?: string
   fontFamily: MemoFontFamily
   fontSize: MemoFontSize
 }

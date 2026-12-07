@@ -195,15 +195,32 @@ describe('memo sort and typography preferences', () => {
     await expect(getMemoSortPreference()).resolves.toEqual({ field: 'savedAt', direction: 'desc' })
   })
 
-  it('persists memo typography preferences and rejects invalid values', async () => {
+  it('persists memo typography preferences including local UI and Memo fonts and rejects invalid values', async () => {
     await expect(getMemoTypographyPreferences()).resolves.toEqual({ fontFamily: 'system', fontSize: 17 })
     await saveMemoTypographyPreferences({ fontFamily: 'serif', fontSize: 18 })
     await expect(getMemoTypographyPreferences()).resolves.toEqual({ fontFamily: 'serif', fontSize: 18 })
 
+    await saveMemoTypographyPreferences({ uiFontFamily: 'LXGW WenKai', fontFamily: '微软雅黑', fontSize: 16 })
+    await expect(getMemoTypographyPreferences()).resolves.toEqual({
+      uiFontFamily: 'LXGW WenKai',
+      fontFamily: '微软雅黑',
+      fontSize: 16,
+    })
+
     await expect(
       saveMemoTypographyPreferences({ fontFamily: 'serif', fontSize: 22 as 17 }),
     ).rejects.toThrow()
-    await expect(getMemoTypographyPreferences()).resolves.toEqual({ fontFamily: 'serif', fontSize: 18 })
+    await expect(
+      saveMemoTypographyPreferences({ uiFontFamily: 'Bad;Font', fontFamily: 'system', fontSize: 17 }),
+    ).rejects.toThrow()
+    await expect(
+      saveMemoTypographyPreferences({ fontFamily: '.SF NS', fontSize: 17 }),
+    ).rejects.toThrow()
+    await expect(getMemoTypographyPreferences()).resolves.toEqual({
+      uiFontFamily: 'LXGW WenKai',
+      fontFamily: '微软雅黑',
+      fontSize: 16,
+    })
   })
 })
 

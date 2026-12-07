@@ -5,6 +5,7 @@ import { usesNativeRecordStore } from '../shared/storage-adapter'
 import { fileManagerName, formatShortcut, isWindowsDesktop, revealInFileManagerLabel } from '../shared/platform'
 import { buildMemoExportFiles, formatMemo, generateMemoFilename, mergeMemoPhotoIds } from '../shared/memo-format'
 import { saveMemoImage } from '../shared/plan-photos'
+import { resolveMemoFontStack } from '../shared/fonts'
 import { renderMarkdownHighlight } from '../editor/markdown-highlight'
 import { buildDocMatchEntries, extractSearchSnippet, renderSearchHighlight } from './search-highlight'
 import {
@@ -195,12 +196,6 @@ const MEMO_SORT_OPTIONS: ReadonlyArray<{ value: MemoSortCombinedKey; label: stri
   { value: 'title-asc', label: '按标题 · 升序' },
   { value: 'title-desc', label: '按标题 · 降序' },
 ]
-
-const FONT_FAMILY_STACKS: Record<MemoFontFamily, string> = {
-  system: 'inherit',
-  serif: "'Songti SC', 'Noto Serif CJK SC', 'STSong', Georgia, serif",
-  mono: "'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace",
-}
 
 function groupLabelForMemo(memo: SavedMemoEntry, sortField: MemoSortField): string {
   if (memo.pinned) return '置顶'
@@ -3612,7 +3607,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
           <main
             className={`main-reading-pane ${activePreviewRef || sidePaneOpen ? 'has-side-pane' : ''}`}
             style={{
-              '--memo-font-family': FONT_FAMILY_STACKS[typography.fontFamily],
+              '--memo-font-family': resolveMemoFontStack(typography.fontFamily),
               '--memo-font-size': `${typography.fontSize}px`,
             } as React.CSSProperties}
           >

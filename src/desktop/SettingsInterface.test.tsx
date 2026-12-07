@@ -383,31 +383,65 @@ describe('independent WebDAV credential saving and validation', () => {
 })
 
 describe('memo typography settings', () => {
-  it('saves font family and font size immediately and restores defaults', async () => {
-    const fontSelect = container.querySelector<HTMLSelectElement>('#settings-memo-font')!
+  afterEach(() => {
+    document.documentElement.style.removeProperty('--font-sans')
+    vi.restoreAllMocks()
+  })
+
+  it('reads local system fonts, searches and saves global UI and Memo fonts, and restores defaults', async () => {
+    vi.spyOn(storage, 'usesNativeRecordStore').mockReturnValue(true)
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'list_system_fonts') return ['JetBrains Mono', 'LXGW WenKai', '微软雅黑']
+      if (command === 'get_webdav_credential_status') return { configured: false, username: null }
+      return false as never
+    })
+
+    const uiFontBtn = container.querySelector<HTMLButtonElement>('#settings-ui-font')!
+    const memoFontBtn = container.querySelector<HTMLButtonElement>('#settings-memo-font')!
     const sizeSelect = container.querySelector<HTMLSelectElement>('#settings-memo-font-size')!
     const resetBtn = button('恢复默认字体与字号')
-    expect(fontSelect.value).toBe('system')
+    expect(uiFontBtn.textContent).toContain('系统默认')
+    expect(memoFontBtn.textContent).toContain('跟随界面字体（默认）')
     expect(sizeSelect.value).toBe('17')
     expect(resetBtn.disabled).toBe(true)
 
+    // Open UI font picker, load system fonts, search, and pick a local font.
+    await act(async () => uiFontBtn.click())
+    expect(invoke).toHaveBeenCalledWith('list_system_fonts', { refresh: false })
+    const searchInput = container.querySelector<HTMLInputElement>('.font-picker-search')!
     await act(async () => {
-      fontSelect.value = 'serif'
-      fontSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, 'WenKai')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
+    const localOption = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((node) => node.textContent?.includes('LXGW WenKai'))!
+    await act(async () => localOption.click())
+    expect(uiFontBtn.textContent).toContain('LXGW WenKai')
+    expect(document.documentElement.style.getPropertyValue('--font-sans')).toContain('"LXGW WenKai"')
+
+    // Open Memo font picker and choose a different local font.
+    await act(async () => memoFontBtn.click())
+    const memoOption = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((node) => node.textContent?.includes('微软雅黑'))!
+    await act(async () => memoOption.click())
+
     await act(async () => {
       sizeSelect.value = '18'
       sizeSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(JSON.parse(localStorage.getItem('memos_typography_preferences')!)).toEqual({
-      fontFamily: 'serif',
+      uiFontFamily: 'LXGW WenKai',
+      fontFamily: '微软雅黑',
       fontSize: 18,
     })
     expect(resetBtn.disabled).toBe(false)
 
     await act(async () => resetBtn.click())
-    expect(fontSelect.value).toBe('system')
+    expect(uiFontBtn.textContent).toContain('系统默认')
+    expect(memoFontBtn.textContent).toContain('跟随界面字体（默认）')
     expect(sizeSelect.value).toBe('17')
+    expect(document.documentElement.style.getPropertyValue('--font-sans')).toBe('')
     expect(JSON.parse(localStorage.getItem('memos_typography_preferences')!)).toEqual({
       fontFamily: 'system',
       fontSize: 17,

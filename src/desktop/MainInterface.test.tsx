@@ -967,6 +967,11 @@ describe('MainInterface', () => {
     const pane = container.querySelector<HTMLElement>('.main-reading-pane')!
     expect(pane.style.getPropertyValue('--memo-font-size')).toBe('18px')
     expect(pane.style.getPropertyValue('--memo-font-family')).toContain('monospace')
+
+    localStorage.setItem('memos_typography_preferences', JSON.stringify({ uiFontFamily: 'LXGW WenKai', fontFamily: 'LXGW WenKai', fontSize: 16 }))
+    await act(async () => { window.dispatchEvent(new Event('memos_typography_changed')) })
+    expect(pane.style.getPropertyValue('--memo-font-size')).toBe('16px')
+    expect(pane.style.getPropertyValue('--memo-font-family')).toContain('"LXGW WenKai"')
   })
 
   it('inserts local images into Memo body, renders them in Markdown preview, and preserves body when validation fails', async () => {

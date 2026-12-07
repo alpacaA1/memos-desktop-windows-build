@@ -39,6 +39,8 @@ mod url_import;
 #[cfg(not(target_os = "android"))]
 mod local_update;
 #[cfg(not(target_os = "android"))]
+mod system_fonts;
+#[cfg(not(target_os = "android"))]
 mod memo_export;
 #[cfg(target_os = "android")]
 mod android;
@@ -1600,6 +1602,7 @@ pub fn run() {
             local_update::check_local_update,
             local_update::install_local_update,
             local_update::download_and_launch_windows_update,
+            system_fonts::list_system_fonts,
             memo_export::get_default_export_dir,
             memo_export::pick_export_dir,
             memo_export::export_memo_document,

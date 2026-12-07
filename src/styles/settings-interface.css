@@ -247,6 +247,40 @@
   min-width: 0;
 }
 
+.main-settings-row .font-picker {
+  width: 100%;
+  min-width: 0;
+}
+
+.main-settings-row .font-picker-trigger {
+  width: 100%;
+  max-width: none;
+  height: 34px;
+}
+
+.main-settings-font-preview {
+  margin: 4px 0 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-sidebar);
+  color: var(--foreground);
+  line-height: 1.55;
+}
+
+.main-settings-font-preview-tag {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.main-settings-font-preview p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .main-settings-row select {
   appearance: none;
   padding-right: 32px;

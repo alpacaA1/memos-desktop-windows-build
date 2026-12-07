@@ -1,5 +1,11 @@
 export const desktopReleaseNotes = [
   {
+    version: '0.3.3',
+    changes: [
+      { title: '支持读取电脑本机字体修改全局与 Memo 字体', description: '在「设置 → 通用 → 阅读与编辑」中新增「应用界面字体」与「Memo 字体」可搜索选择器，自动读取 macOS / Windows 本机已安装字体并提供实时预览；全局字体即时作用于所有桌面窗口，Memo 正文可跟随全局或单独指定。' },
+    ],
+  },
+  {
     version: '0.3.2',
     changes: [
       { title: 'Windows 应用内确认弹窗与自动下载更新', description: '在「设置 → 关于」点击「检查更新」发现新版本时自动弹出更新确认框，展示版本号、安装包大小与更新内容；确认后应用内自动下载官方安装包、校验 SHA-256 并拉起安装向导。' },

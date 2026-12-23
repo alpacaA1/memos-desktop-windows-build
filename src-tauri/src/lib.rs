@@ -42,6 +42,8 @@ mod local_update;
 mod system_fonts;
 #[cfg(not(target_os = "android"))]
 mod memo_export;
+#[cfg(not(target_os = "android"))]
+mod local_api;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(all(debug_assertions, not(target_os = "android")))]
@@ -1448,6 +1450,7 @@ pub fn run() {
             }
 
             global_shortcuts::init(app.handle());
+            local_api::init(app.handle());
 
             // 系统托盘菜单
             let toggle_item =
@@ -1621,10 +1624,16 @@ pub fn run() {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+        } else if let tauri::RunEvent::Exit = event {
+            local_api::cleanup(app_handle);
         }
     });
     #[cfg(not(target_os = "macos"))]
-    app.run(|_, _| {});
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            local_api::cleanup(app_handle);
+        }
+    });
 }
 
 #[cfg(target_os = "android")]

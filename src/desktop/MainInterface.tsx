@@ -72,6 +72,7 @@ import {
 } from '../editor/editor-shortcuts'
 import { ChevronIcon } from './ChevronIcon'
 import { ChoicePicker } from './ChoicePicker'
+import { DatePicker } from './DatePicker'
 import { MarkdownPreview, type MemoLinkResolution } from './MarkdownPreview'
 import { MemoBacklinksSection } from './MemoBacklinksSection'
 import { MemoExportModal } from './MemoExportModal'
@@ -106,6 +107,51 @@ type Section = 'Memo' | 'Todo' | 'Plan' | '足迹'
 type Destination = Section | 'Return' | 'Records'
 const UNCATEGORIZED_FOLDER = Symbol('uncategorized folder')
 type MemoFolderFilter = string | typeof UNCATEGORIZED_FOLDER
+type MemoDatePreset = 'today' | 'last7days'
+type MemoDateFilter =
+  | null
+  | { kind: MemoDatePreset }
+  | { kind: 'date'; value: string }
+
+const MEMO_DATE_PRESETS: ReadonlyArray<{ kind: MemoDatePreset; label: string; displayLabel: string }> = [
+  { kind: 'today', label: '今天', displayLabel: '今天' },
+  { kind: 'last7days', label: '近7天', displayLabel: '近 7 天' },
+]
+
+function localDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function parseLocalDateKey(key: string): Date {
+  const [year, month, day] = key.split('-').map(Number)
+  return new Date(year, month - 1, day)
+}
+
+function memoFilterTime(memo: SavedMemoEntry, sortField: MemoSortField): string {
+  return sortField === 'updatedAt' ? (memo.updatedAt || memo.savedAt) : memo.savedAt
+}
+
+function matchesMemoDateFilter(memo: SavedMemoEntry, filter: MemoDateFilter, sortField: MemoSortField, today: Date): boolean {
+  if (!filter) return true
+  const date = new Date(memoFilterTime(memo, sortField))
+  if (Number.isNaN(date.getTime())) return false
+  if (filter.kind === 'date') {
+    return localDateKey(date) === filter.value
+  }
+  const memoDay = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  if (filter.kind === 'today') {
+    return memoDay.getTime() === todayDay.getTime()
+  }
+  const start = new Date(todayDay.getFullYear(), todayDay.getMonth(), todayDay.getDate() - 6)
+  return memoDay.getTime() >= start.getTime() && memoDay.getTime() <= todayDay.getTime()
+}
+
+function formatMemoDateFilterLabel(filter: MemoDateFilter): string {
+  if (!filter) return ''
+  if (filter.kind === 'date') return filter.value.replace(/-/g, '/')
+  return MEMO_DATE_PRESETS.find((preset) => preset.kind === filter.kind)?.displayLabel || ''
+}
 type MemoContextMenu = { path: string; x: number; y: number }
 type FolderContextMenu = { folder: string; x: number; y: number }
 type FolderDropMode = 'inside' | 'before' | 'after'
@@ -456,10 +502,26 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       return false
     }
   })
+  const [wideReading, setWideReading] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('memos_wide_reading_mode') === 'true'
+    } catch {
+      return false
+    }
+  })
   const [showShortcutsModal, setShowShortcutsModal] = useState(false)
   const [customFolders, setCustomFolders] = useState<string[]>([])
   const [activeFolder, setActiveFolder] = useState<MemoFolderFilter>('__all__')
   const activeFolderPath = typeof activeFolder === 'string' && activeFolder !== '__all__' ? activeFolder : undefined
+  const [dateFilter, setDateFilter] = useState<MemoDateFilter>(null)
+  const [dateFilterTodayKey, setDateFilterTodayKey] = useState(() => localDateKey(new Date()))
+  const [folderDateFilterEnabled, setFolderDateFilterEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('memos_folder_date_filter_enabled') !== 'false'
+    } catch {
+      return true
+    }
+  })
   const [folderSidebarCollapsed, setFolderSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('memos_folder_sidebar_collapsed') === 'true'
@@ -562,6 +624,33 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     })
   }
 
+  const toggleWideReading = () => {
+    setWideReading((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('memos_wide_reading_mode', String(next))
+      } catch {}
+      window.dispatchEvent(new CustomEvent('memos_wide_reading_mode_changed', { detail: next }))
+      flash(next ? '宽屏阅读：已开启' : '宽屏阅读：已关闭')
+      return next
+    })
+  }
+
+  useEffect(() => {
+    const syncWideReading = (event: Event) => {
+      const customEvent = event as CustomEvent<boolean>
+      if (typeof customEvent.detail === 'boolean') {
+        setWideReading(customEvent.detail)
+        return
+      }
+      try {
+        setWideReading(localStorage.getItem('memos_wide_reading_mode') === 'true')
+      } catch {}
+    }
+    window.addEventListener('memos_wide_reading_mode_changed', syncWideReading)
+    return () => window.removeEventListener('memos_wide_reading_mode_changed', syncWideReading)
+  }, [])
+
   useEffect(() => {
     const syncTypewriterMode = (event: Event) => {
       const customEvent = event as CustomEvent<boolean>
@@ -575,6 +664,30 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
     window.addEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
     return () => window.removeEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
+  }, [])
+
+  useEffect(() => {
+    const syncFolderDateFilterEnabled = (event: Event) => {
+      const customEvent = event as CustomEvent<boolean>
+      let next: boolean
+      if (typeof customEvent.detail === 'boolean') {
+        next = customEvent.detail
+      } else {
+        try {
+          next = localStorage.getItem('memos_folder_date_filter_enabled') !== 'false'
+        } catch {
+          next = true
+        }
+      }
+      setFolderDateFilterEnabled(next)
+      if (!next) setDateFilter(null)
+    }
+    window.addEventListener('memos_folder_date_filter_enabled_changed', syncFolderDateFilterEnabled)
+    window.addEventListener('storage', syncFolderDateFilterEnabled)
+    return () => {
+      window.removeEventListener('memos_folder_date_filter_enabled_changed', syncFolderDateFilterEnabled)
+      window.removeEventListener('storage', syncFolderDateFilterEnabled)
+    }
   }, [])
 
   const isWindows = isWindowsDesktop()
@@ -793,6 +906,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   useEffect(() => {
     let active = true
     const refresh = async () => {
+      if (active) setDateFilterTodayKey(localDateKey(new Date()))
       try {
         const [entries, pending, allConflicts] = await Promise.all([getSavedMemos(), getMemoConflicts(), getRecordConflicts()])
         if (active) {
@@ -887,7 +1001,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     setSearchNavigation((value) => value + 1)
     setQuery(''); setTodoQuery(''); setPlanQuery('')
     setTargetTodoId(null); setTargetPlanId(null)
-    if (entry.kind === 'memo') { setSection('Memo'); setActiveFolder('__all__'); setSelectedPath(entry.path || null) }
+    if (entry.kind === 'memo') { setSection('Memo'); setActiveFolder('__all__'); setDateFilter(null); setSelectedPath(entry.path || null) }
     else if (entry.kind === 'todo') { setSection('Todo'); setTargetTodoId(entry.id) }
     else { setSection('Plan'); setTargetPlanId(entry.id) }
   }
@@ -962,11 +1076,26 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     }
   }, [allFolders, collapsedFolderSet])
 
+  const filterToday = useMemo(() => parseLocalDateKey(dateFilterTodayKey), [dateFilterTodayKey])
+  const dateFilterKey = dateFilter ? (dateFilter.kind === 'date' ? `date:${dateFilter.value}` : dateFilter.kind) : ''
+  const dateFilterLabel = formatMemoDateFilterLabel(dateFilter)
+  const dateFilterFieldLabel = sortPref.field === 'updatedAt' ? '修改时间' : '创建时间'
+
+  const dateFilteredMemos = useMemo(
+    () => (dateFilter ? memos.filter((memo) => matchesMemoDateFilter(memo, dateFilter, sortPref.field, filterToday)) : memos),
+    [memos, dateFilter, sortPref.field, filterToday],
+  )
+
+  const hasUncategorizedMemos = useMemo(
+    () => memos.some((memo) => !(memo.folder ? normalizeMemoFolderName(memo.folder) : '')),
+    [memos],
+  )
+
   const folderCounts = useMemo(() => {
     const byFolder = new Map<string, number>()
     const subtreeByFolder = new Map<string, number>()
     let uncategorized = 0
-    for (const memo of memos) {
+    for (const memo of dateFilteredMemos) {
       const folder = memo.folder ? normalizeMemoFolderName(memo.folder) : ''
       if (folder) {
         byFolder.set(folder, (byFolder.get(folder) || 0) + 1)
@@ -979,18 +1108,18 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       }
     }
     return {
-      all: memos.length,
+      all: dateFilteredMemos.length,
       uncategorized,
       byFolder,
       subtreeByFolder,
     }
-  }, [memos])
+  }, [dateFilteredMemos])
 
   useEffect(() => {
-    if (activeFolder === UNCATEGORIZED_FOLDER && folderCounts.uncategorized === 0 && !memoBatchBusy) {
+    if (activeFolder === UNCATEGORIZED_FOLDER && !hasUncategorizedMemos && !memoBatchBusy) {
       setActiveFolder('__all__')
     }
-  }, [activeFolder, folderCounts.uncategorized, memoBatchBusy])
+  }, [activeFolder, hasUncategorizedMemos, memoBatchBusy])
 
   const selectFolderFilter = (filter: MemoFolderFilter) => {
     flushMarkdown()
@@ -1000,9 +1129,20 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     setSelectedPath(null)
   }
 
+  const selectDateFilter = (next: MemoDateFilter) => {
+    flushMarkdown()
+    setDateFilterTodayKey(localDateKey(new Date()))
+    setDateFilter(next)
+    setSelectedPath(null)
+  }
+
+  const toggleDateFilterPreset = (preset: MemoDatePreset) => {
+    selectDateFilter(dateFilter?.kind === preset ? null : { kind: preset })
+  }
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
-    return memos.filter((memo) => {
+    return dateFilteredMemos.filter((memo) => {
       if (needle) {
         return [memo.body, memo.sourceTitle, memo.folder, ...(memo.tags || [])]
           .some((value) => value?.toLocaleLowerCase().includes(needle))
@@ -1024,7 +1164,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
       }
       return a.savedAt.localeCompare(b.savedAt) * dir
     })
-  }, [memos, activeFolder, activeFolderPath, query, sortPref])
+  }, [dateFilteredMemos, activeFolder, activeFolderPath, query, sortPref])
   const selected = filtered.find((memo) => memo.path === selectedPath) || memos.find((memo) => memo.path === selectedPath) || filtered[0] || null
   const needsFirstFolder = activeFolder === '__all__' && allFolders.length === 0
   const resolveNewMemoFolder = () => activeFolder === '__all__' ? selected?.folder || allFolders[0] : activeFolderPath
@@ -1429,7 +1569,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     setSelectedMemoPaths(new Map())
     lastSelectedMemoKeyRef.current = null
     setConfirmingBatchDelete(false)
-  }, [activeFolder, query, section, showSettings, showReturn, recordTool])
+  }, [activeFolder, dateFilterKey, query, section, showSettings, showReturn, recordTool])
 
   const exitMemoSelection = () => {
     if (memoBatchBusyRef.current) return
@@ -1696,9 +1836,17 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
     applyRatio(bodyTextareaRef.current)
     if (editorHighlightRef.current && bodyTextareaRef.current) {
       editorHighlightRef.current.scrollTop = bodyTextareaRef.current.scrollTop
+      editorHighlightRef.current.scrollLeft = bodyTextareaRef.current.scrollLeft
     }
     applyRatio(previewScrollRef.current)
   }, [readingMode, selected?.path])
+
+  useLayoutEffect(() => {
+    if (editorHighlightRef.current && bodyTextareaRef.current) {
+      editorHighlightRef.current.scrollTop = bodyTextareaRef.current.scrollTop
+      editorHighlightRef.current.scrollLeft = bodyTextareaRef.current.scrollLeft
+    }
+  }, [selected?.body, readingMode, typography.fontFamily, typography.fontSize, activePreviewRef, sidePaneOpen])
 
   const handlePaneScroll = (source: 'editor' | 'preview') => {
     const sourceEl = source === 'editor' ? getEditorScrollableEl() : previewScrollRef.current
@@ -2170,6 +2318,14 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
   const handleToggleTaskInPreview = (taskIndex: number, newChecked: boolean) => {
     if (!selected || conflictFor(selected) || memoBatchBusy) return
     const nextBody = toggleTaskListItem(selected.body, taskIndex, newChecked)
+    if (nextBody !== selected.body) {
+      editMemo(selected, nextBody, false)
+    }
+  }
+
+  const handleChangeBodyInPreview = (nextDetail: string) => {
+    if (!selected || conflictFor(selected) || memoBatchBusy) return
+    const nextBody = editMemoDetail(selected.body, nextDetail)
     if (nextBody !== selected.body) {
       editMemo(selected, nextBody, false)
     }
@@ -3128,7 +3284,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                   </button>
                 </div>
 
-                {folderCounts.uncategorized > 0 && (
+                {hasUncategorizedMemos && (
                   <div className={`main-folder-all-wrap ${activeFolder === UNCATEGORIZED_FOLDER ? 'is-selected' : ''}`}>
                     <span className="main-folder-chevron-spacer" aria-hidden="true" />
                     <button
@@ -3403,6 +3559,37 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                   <p className="main-folder-empty">点击上方图标新建文件夹，或将 Memo 拖入分类</p>
                 )}
               </div>
+              {folderDateFilterEnabled && (
+                <section className="main-folder-date-section" aria-label="按日期筛选">
+                  <div className="main-folder-date-row" role="group" aria-label="快捷日期筛选">
+                    {MEMO_DATE_PRESETS.map((preset) => {
+                      const isActive = dateFilter?.kind === preset.kind
+                      return (
+                        <button
+                          key={preset.kind}
+                          type="button"
+                          disabled={memoBatchBusy}
+                          aria-pressed={isActive}
+                          className={`main-folder-date-preset ${isActive ? 'is-selected' : ''}`}
+                          onClick={() => toggleDateFilterPreset(preset.kind)}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                    <DatePicker
+                      label="筛选具体日期"
+                      value={dateFilter?.kind === 'date' ? dateFilter.value : undefined}
+                      onChange={(next) => selectDateFilter(next ? { kind: 'date', value: next } : null)}
+                      clearable
+                      iconOnly
+                      placement="above"
+                      disabled={memoBatchBusy}
+                      className={`main-folder-date-picker ${dateFilter?.kind === 'date' ? 'is-active' : ''}`}
+                    />
+                  </div>
+                </section>
+              )}
             </aside>
           )}
           <aside ref={sidebarRef} className="main-sidebar" style={{ width: sidebarWidth }}>
@@ -3515,6 +3702,25 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                       }}
                     />
                   </div>
+                  {dateFilter && (
+                    <div className="main-date-filter-bar" role="status" aria-label="当前日期筛选">
+                      <span className="main-date-filter-chip">
+                        <span className="main-date-filter-chip-text">{dateFilterFieldLabel}：{dateFilterLabel}</span>
+                        <button
+                          type="button"
+                          className="main-date-filter-chip-clear"
+                          disabled={memoBatchBusy}
+                          aria-label="清除当前日期筛选"
+                          title="清除日期筛选"
+                          onClick={() => selectDateFilter(null)}
+                        >
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                            <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                          </svg>
+                        </button>
+                      </span>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -3592,20 +3798,34 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     </button>
                   </div>
                 </div>
-              }) : <p className="main-list-empty">
-                {query
-                  ? '没有找到符合条件的 Memo'
-                  : activeFolderPath && (folderCounts.subtreeByFolder.get(activeFolderPath) || 0) > 0
-                    ? '该文件夹暂无直接 Memo，可展开左侧子文件夹查看或点击上方新增'
-                    : '还没有 Memo，点击上方按钮开始记录'}
-              </p>}
+              }) : <div className="main-list-empty">
+                <p>
+                  {query
+                    ? '没有找到符合条件的 Memo'
+                    : dateFilter
+                      ? `当前日期筛选（${dateFilterLabel}）下没有 Memo`
+                      : activeFolderPath && (folderCounts.subtreeByFolder.get(activeFolderPath) || 0) > 0
+                        ? '该文件夹暂无直接 Memo，可展开左侧子文件夹查看或点击上方新增'
+                        : '还没有 Memo，点击上方按钮开始记录'}
+                </p>
+                {dateFilter && (
+                  <button
+                    type="button"
+                    className="main-list-empty-action"
+                    disabled={memoBatchBusy}
+                    onClick={() => selectDateFilter(null)}
+                  >
+                    清除日期筛选
+                  </button>
+                )}
+              </div>}
             </div>
           </aside>
           <div className="main-sidebar-resize" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" tabIndex={0}
             onMouseDown={startSidebarResize} onKeyDown={resizeSidebarWithKey} />
 
           <main
-            className={`main-reading-pane ${activePreviewRef || sidePaneOpen ? 'has-side-pane' : ''}`}
+            className={`main-reading-pane ${activePreviewRef || sidePaneOpen ? 'has-side-pane' : ''} ${wideReading ? 'is-wide-reading' : ''}`}
             style={{
               '--memo-font-family': resolveMemoFontStack(typography.fontFamily),
               '--memo-font-size': `${typography.fontSize}px`,
@@ -3892,6 +4112,24 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                           </svg>
                           <span className="tools-menu-label">{readingMode === 'split' ? '退出双栏' : '双栏预览'}</span>
                           <kbd className="tools-menu-kbd">{kbd('⌘2')}</kbd>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`main-tools-menu-item ${wideReading ? 'is-active' : ''}`}
+                          aria-label="宽屏阅读"
+                          aria-pressed={wideReading}
+                          onClick={() => {
+                            setShowToolsMenu(false)
+                            toggleWideReading()
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <polyline points="16 8 20 12 16 16" />
+                            <polyline points="8 8 4 12 8 16" />
+                            <line x1="4" y1="12" x2="20" y2="12" />
+                          </svg>
+                          <span className="tools-menu-label">{wideReading ? '退出宽屏' : '宽屏阅读'}</span>
                         </button>
                         <button
                           type="button"
@@ -4369,6 +4607,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                         onScroll={() => {
                           if (editorHighlightRef.current && bodyTextareaRef.current) {
                             editorHighlightRef.current.scrollTop = bodyTextareaRef.current.scrollTop
+                            editorHighlightRef.current.scrollLeft = bodyTextareaRef.current.scrollLeft
                           }
                           if (inlineMention && bodyTextareaRef.current) {
                             setInlineMentionCoords(
@@ -4595,6 +4834,7 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                         findQuery={activeFindQuery}
                         activeMatchIndex={activeFindQuery ? activeDocMatchIndex : -1}
                         onToggleTask={handleToggleTaskInPreview}
+                        onChangeBody={!conflictFor(selected) && !memoBatchBusy ? handleChangeBodyInPreview : undefined}
                         resolveMemoLink={resolveMemoLinkForPreview}
                         onOpenMemoLink={openMemoQuickPreviewFromMain}
                       />
@@ -4680,6 +4920,14 @@ export function MainInterface({ initialPage }: { initialPage?: 'return' } = {}) 
                     onGoBack={() => setPreviewRefStack((prev) => prev.slice(0, -1))}
                     onOpenInEditor={openMemoFromReference}
                     onOpenInSidePane={(target) => openMemoInSidePane(target, 'edit')}
+                    onEditDetail={
+                      activePreviewMemo && !conflictFor(activePreviewMemo) && !memoBatchBusy
+                        ? (target, nextDetail) =>
+                            editMemo(target, editMemoDetail(target.body, nextDetail), false, undefined, {
+                              selectInMain: false,
+                            })
+                        : undefined
+                    }
                     onClose={() => setPreviewRefStack([])}
                   />
                 )}

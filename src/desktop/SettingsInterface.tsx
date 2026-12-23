@@ -453,6 +453,13 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
       return false
     }
   })
+  const [folderDateFilterEnabled, setFolderDateFilterEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('memos_folder_date_filter_enabled') !== 'false'
+    } catch {
+      return true
+    }
+  })
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(() => localStorage.getItem('memos_always_on_top') !== 'false')
   const [amapKey, setAmapKey] = useState('')
   const [savedAmapKey, setSavedAmapKey] = useState('')
@@ -627,6 +634,21 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
     return () => window.removeEventListener('memos_typewriter_mode_changed', syncTypewriterMode)
   }, [])
 
+  useEffect(() => {
+    const syncFolderDateFilterEnabled = (event: Event) => {
+      const customEvent = event as CustomEvent<boolean>
+      if (typeof customEvent.detail === 'boolean') {
+        setFolderDateFilterEnabled(customEvent.detail)
+        return
+      }
+      try {
+        setFolderDateFilterEnabled(localStorage.getItem('memos_folder_date_filter_enabled') !== 'false')
+      } catch {}
+    }
+    window.addEventListener('memos_folder_date_filter_enabled_changed', syncFolderDateFilterEnabled)
+    return () => window.removeEventListener('memos_folder_date_filter_enabled_changed', syncFolderDateFilterEnabled)
+  }, [])
+
   const update = (patch: Partial<ExtensionSettings>) => setSettings((current) => ({ ...current, ...patch }))
 
   const toggleTypewriterMode = () => {
@@ -637,6 +659,16 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
     setTypewriterMode(next)
     window.dispatchEvent(new CustomEvent('memos_typewriter_mode_changed', { detail: next }))
     onMessage(next ? '打字机模式：已开启' : '打字机模式：已关闭')
+  }
+
+  const toggleFolderDateFilter = () => {
+    const next = !folderDateFilterEnabled
+    try {
+      localStorage.setItem('memos_folder_date_filter_enabled', String(next))
+    } catch {}
+    setFolderDateFilterEnabled(next)
+    window.dispatchEvent(new CustomEvent('memos_folder_date_filter_enabled_changed', { detail: next }))
+    onMessage(next ? '文件夹日期筛选：已开启' : '文件夹日期筛选：已关闭')
   }
 
   const toggleAlwaysOnTop = async () => {
@@ -1087,6 +1119,22 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
                 aria-label="打字机模式"
                 aria-checked={typewriterMode}
                 onClick={toggleTypewriterMode}
+              >
+                <span />
+              </button>
+            </div>
+            <div className="main-settings-row">
+              <span className="main-settings-row-copy">
+                <span>文件夹日期筛选</span>
+                <small>在左侧文件夹栏底部显示今天、近 7 天与日历筛选入口</small>
+              </span>
+              <button
+                type="button"
+                className={`main-settings-switch ${folderDateFilterEnabled ? 'is-on' : ''}`}
+                role="switch"
+                aria-label="文件夹日期筛选"
+                aria-checked={folderDateFilterEnabled}
+                onClick={toggleFolderDateFilter}
               >
                 <span />
               </button>

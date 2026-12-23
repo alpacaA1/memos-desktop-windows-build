@@ -2468,4 +2468,172 @@ describe('MainInterface', () => {
     expect(container.querySelector('.memo-side-pane')).toBeNull()
     expect(container.querySelector('.main-reading-body.is-split')).toBeTruthy()
   })
+
+  it('keeps highlight overlay and body textarea aligned on scrollbar width and scroll offsets', async () => {
+    const fsModuleName = 'node:fs'
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
+      readFileSync: (path: string, encoding: 'utf8') => string
+    }
+    const css = readFileSync('src/styles/main-interface.css', 'utf8')
+    const hlRule = css.match(/^\.main-edit-highlight-layer\s*\{([^}]*)\}/m)?.[1] || ''
+    const bodyRule = css.match(/^\.main-edit-body\s*\{([^}]*)\}/m)?.[1] || ''
+    const hlScrollbarRule = css.match(/^\.main-edit-highlight-layer::-webkit-scrollbar\s*\{([^}]*)\}/m)?.[1] || ''
+
+    expect(hlRule).toContain('overflow-y: scroll;')
+    expect(bodyRule).toContain('overflow-y: scroll;')
+    expect(hlRule).not.toContain('scrollbar-width: none')
+    expect(hlScrollbarRule).not.toContain('display: none')
+    expect(hlScrollbarRule).toContain('width: 4px;')
+    expect(hlRule).toContain('tab-size: 8;')
+    expect(bodyRule).toContain('tab-size: 8;')
+    expect(bodyRule).toContain('font-family: var(--memo-font-family, inherit);')
+
+    localStorage.setItem(
+      'memos_saved_entries',
+      JSON.stringify([
+        {
+          id: 'memo-align',
+          path: '2026-12-09-align.md',
+          body: '对齐测试\n第一行\n第二行',
+          tags: [],
+          folder: 'Daily',
+          savedAt: '2026-12-09T09:00:00.000Z',
+          updatedAt: '2026-12-09T09:00:00.000Z',
+        },
+      ]),
+    )
+
+    await act(async () => {
+      root.render(<MainInterface />)
+    })
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('.main-edit-body')!
+    const highlight = container.querySelector<HTMLDivElement>('.main-edit-highlight-layer')!
+    expect(textarea).not.toBeNull()
+    expect(highlight).not.toBeNull()
+
+    textarea.scrollTop = 120
+    textarea.scrollLeft = 8
+    await act(async () => {
+      textarea.dispatchEvent(new Event('scroll'))
+    })
+    expect(highlight.scrollTop).toBe(120)
+    expect(highlight.scrollLeft).toBe(8)
+
+    textarea.scrollTop = 160
+    await act(async () => {
+      typeInto(textarea, '第一行\n第二行\n第三行')
+    })
+    expect(highlight.scrollTop).toBe(160)
+  })
+
+  it('filters memos by quick date presets and specific calendar date combined with folder selection, following active sort field', async () => {
+    const now = new Date()
+    const makeLocalIso = (daysOffset: number, hours = 10) => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysOffset, hours, 0, 0)
+      return d.toISOString()
+    }
+    const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 15, 10, 0, 0)
+    const todayIso = makeLocalIso(0, 11)
+    const threeDaysAgoIso = makeLocalIso(-3, 9)
+    const sameMonthEarlier = now.getDate() > 8
+      ? new Date(now.getFullYear(), now.getMonth(), 1, 9, 0, 0).toISOString()
+      : makeLocalIso(-3, 8)
+    const lastMonthIso = lastMonthDate.toISOString()
+
+    localStorage.setItem('memos_saved_list', JSON.stringify([
+      { id: 'm-today-work', path: 'today-work.md', body: '今日工作\n正文', tags: [], folder: '工作', savedAt: todayIso, updatedAt: todayIso },
+      { id: 'm-3d-work', path: '3d-work.md', body: '三天前工作\n正文', tags: [], folder: '工作', savedAt: threeDaysAgoIso, updatedAt: threeDaysAgoIso },
+      { id: 'm-today-life', path: 'today-life.md', body: '今日生活\n正文', tags: [], folder: '生活', savedAt: todayIso, updatedAt: todayIso },
+      { id: 'm-old-edited-today', path: 'old-edited.md', body: '旧文今改\n正文', tags: [], folder: '工作', savedAt: lastMonthIso, updatedAt: todayIso },
+      { id: 'm-month-life', path: 'month-life.md', body: '本月生活\n正文', tags: [], folder: '生活', savedAt: sameMonthEarlier, updatedAt: sameMonthEarlier },
+    ]))
+
+    await act(async () => root.render(<MainInterface />))
+
+    const rowTitles = () => [...container.querySelectorAll('.main-memo-row strong')].map((el) => el.textContent)
+    const folderBtn = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('.main-folder-item')]
+      .find((btn) => btn.querySelector('.main-folder-name')?.textContent === name)!
+    const presetBtn = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('.main-folder-date-preset')]
+      .find((btn) => btn.textContent === label)!
+
+    expect(rowTitles()).toHaveLength(5)
+
+    // Click "今天" preset -> filters by savedAt (default sort field)
+    await act(async () => presetBtn('今天').click())
+    expect(presetBtn('今天').getAttribute('aria-pressed')).toBe('true')
+    expect(rowTitles()).toEqual(expect.arrayContaining(['今日工作', '今日生活']))
+    expect(rowTitles()).toHaveLength(2)
+    expect(folderBtn('全部').querySelector('.main-folder-count')?.textContent).toBe('2')
+    expect(folderBtn('工作').querySelector('.main-folder-count')?.textContent).toBe('1')
+    expect(folderBtn('生活').querySelector('.main-folder-count')?.textContent).toBe('1')
+    expect(container.querySelector('.main-date-filter-chip-text')?.textContent).toBe('创建时间：今天')
+
+    // Combine with folder selection: click "工作" keeps the date filter active
+    await act(async () => folderBtn('工作').click())
+    expect(rowTitles()).toEqual(['今日工作'])
+    expect(presetBtn('今天').getAttribute('aria-pressed')).toBe('true')
+
+    // Switch sort field to updatedAt -> "旧文今改" (saved last month, updated today) now matches "今天"
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Memo 排序方式"]')!.click())
+    const updatedDescOption = [...container.querySelectorAll<HTMLButtonElement>('.choice-picker-menu button')]
+      .find((btn) => btn.textContent?.includes('按修改时间 · 降序'))!
+    await act(async () => updatedDescOption.click())
+    expect(container.querySelector('.main-date-filter-chip-text')?.textContent).toBe('修改时间：今天')
+    expect(rowTitles()).toEqual(expect.arrayContaining(['今日工作', '旧文今改']))
+    expect(rowTitles()).toHaveLength(2)
+
+    // Switch back to savedAt and click "近7天"
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Memo 排序方式"]')!.click())
+    const savedDescOption = [...container.querySelectorAll<HTMLButtonElement>('.choice-picker-menu button')]
+      .find((btn) => btn.textContent?.includes('按创建时间 · 降序'))!
+    await act(async () => savedDescOption.click())
+    await act(async () => presetBtn('近7天').click())
+    expect(rowTitles()).toEqual(expect.arrayContaining(['今日工作', '三天前工作']))
+    expect(rowTitles()).toHaveLength(2)
+
+    // Clicking active preset toggles it off
+    await act(async () => presetBtn('近7天').click())
+    expect(container.querySelector('.main-date-filter-chip')).toBeNull()
+    expect(rowTitles()).toHaveLength(3)
+
+    // Select a specific date via calendar DatePicker (lastMonthDate: 15th of previous month)
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="筛选具体日期"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="上个月"]')!.click())
+    const targetDayLabel = `${lastMonthDate.getFullYear()}年${lastMonthDate.getMonth() + 1}月${lastMonthDate.getDate()}日`
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${targetDayLabel}"]`)!.click())
+    expect(rowTitles()).toEqual(['旧文今改'])
+
+    // Switch to "生活" folder where that date has 0 memos -> shows empty state with clear button
+    await act(async () => folderBtn('生活').click())
+    expect(rowTitles()).toHaveLength(0)
+    expect(container.querySelector('.main-list-empty')?.textContent).toContain('当前日期筛选')
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-list-empty-action')!.click())
+    expect(container.querySelector('.main-date-filter-chip')).toBeNull()
+    expect(rowTitles()).toHaveLength(2)
+
+    // Single row has only "今天", "近7天" and an icon-only calendar button
+    expect([...container.querySelectorAll('.main-folder-date-preset')].map((el) => el.textContent)).toEqual(['今天', '近7天'])
+    const calendarTrigger = container.querySelector<HTMLButtonElement>('[aria-label="筛选具体日期"]')!
+    expect(calendarTrigger.textContent?.trim()).toBe('')
+
+    // Activating a date filter then turning off the toggle in Settings clears and hides it
+    await act(async () => presetBtn('今天').click())
+    expect(container.querySelector('.main-date-filter-chip')).not.toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-settings-trigger')!.click())
+    const toggleSwitch = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="文件夹日期筛选"]')!
+    expect(toggleSwitch.getAttribute('aria-checked')).toBe('true')
+    await act(async () => toggleSwitch.click())
+    expect(toggleSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(localStorage.getItem('memos_folder_date_filter_enabled')).toBe('false')
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-settings-trigger')!.click())
+    expect(container.querySelector('.main-folder-date-section')).toBeNull()
+    expect(container.querySelector('.main-date-filter-chip')).toBeNull()
+
+    // Turning it back on in Settings restores the date filter bar
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-settings-trigger')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="文件夹日期筛选"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.main-settings-trigger')!.click())
+    expect(container.querySelector('.main-folder-date-section')).not.toBeNull()
+  })
 })

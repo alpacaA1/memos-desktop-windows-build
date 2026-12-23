@@ -9,6 +9,8 @@ interface DatePickerProps {
   placement?: 'above' | 'below'
   format?: 'short' | 'full'
   className?: string
+  disabled?: boolean
+  iconOnly?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }
@@ -44,13 +46,13 @@ function monthDays(key: string): string[] {
   return Array.from({ length: count }, (_, index) => shiftDate(start, index))
 }
 
-export function DatePicker({ value, onChange, label, clearable = false, placement = 'below', format = 'full', className = '', open, onOpenChange }: DatePickerProps) {
+export function DatePicker({ value, onChange, label, clearable = false, placement = 'below', format = 'full', className = '', disabled = false, iconOnly = false, open, onOpenChange }: DatePickerProps) {
   const [localOpen, setLocalOpen] = useState(false)
   const [today, setToday] = useState(() => dateKey(new Date()))
   const [month, setMonth] = useState(() => `${(value || today).slice(0, 7)}-01`)
   const wrapRef = useRef<HTMLDivElement>(null)
   const popoverId = useId()
-  const isOpen = open ?? localOpen
+  const isOpen = !disabled && (open ?? localOpen)
   const setOpen = (next: boolean) => {
     if (onOpenChange) onOpenChange(next)
     else setLocalOpen(next)
@@ -78,8 +80,10 @@ export function DatePicker({ value, onChange, label, clearable = false, placemen
     onKeyDown={(event) => {
       if (event.key === 'Escape' && isOpen) { event.preventDefault(); event.stopPropagation(); setOpen(false) }
     }}>
-    <button type="button" className={`date-picker-trigger ${isOpen ? 'is-open' : ''}`} aria-label={label}
-      aria-expanded={isOpen} aria-controls={isOpen ? popoverId : undefined} onClick={() => {
+    <button type="button" className={`date-picker-trigger ${isOpen ? 'is-open' : ''} ${iconOnly ? 'is-icon-only' : ''}`} aria-label={label}
+      title={iconOnly ? (value ? `${label}（${display}）` : label) : undefined}
+      disabled={disabled} aria-expanded={isOpen} aria-controls={isOpen ? popoverId : undefined} onClick={() => {
+        if (disabled) return
         const currentToday = dateKey(new Date())
         setToday(currentToday)
         if (!isOpen) setMonth(`${(value || currentToday).slice(0, 7)}-01`)
@@ -89,7 +93,7 @@ export function DatePicker({ value, onChange, label, clearable = false, placemen
         <rect x="2.5" y="4.5" width="15" height="13" rx="1.5" />
         <path d="M6 2.5v4M14 2.5v4M2.5 8.5h15" />
       </svg>
-      <span>{display}</span>
+      {!iconOnly && <span>{display}</span>}
     </button>
     {isOpen && <div id={popoverId} className="date-picker-popover" role="group" aria-label={`${label}选择日期`}>
       <div className="date-picker-heading">

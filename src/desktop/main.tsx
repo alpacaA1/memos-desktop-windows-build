@@ -7,6 +7,7 @@ import { initTheme } from '../shared/theme'
 import { initFonts } from '../shared/settings'
 import { startPeriodicBackup } from '../shared/periodic-backup'
 import { startAutoWebDavSync } from '../shared/auto-webdav-sync'
+import { startExternalMemoBridge } from '../shared/external-memo-sync'
 import '../styles/theme.css'
 import '../styles/editor.css'
 import '../styles/desktop.css'
@@ -26,6 +27,7 @@ if (rootElement) {
   if (!captureView) {
     startPeriodicBackup()
     startAutoWebDavSync()
+    startExternalMemoBridge({ isPrimaryWindow: view !== 'library' && view !== 'return' })
   }
   ReactDOM.createRoot(rootElement).render(
     <React.StrictMode>

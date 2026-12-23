@@ -93,8 +93,14 @@ export function tokenizeCode(code: string): CodeToken[] {
 
 export type TableAlign = 'left' | 'center' | 'right' | null
 
+export interface SourceLineSpan {
+  start: number
+  end: number
+}
+
 export interface MarkdownListItem {
   text: string
+  textSpan?: SourceLineSpan
   checked?: boolean
   children?: MarkdownBlock[]
 }
@@ -103,12 +109,36 @@ export type CalloutKind = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION'
 
 export type MarkdownBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
-  | { type: 'paragraph'; text: string }
+  | { type: 'paragraph'; text: string; lineSpans?: SourceLineSpan[] }
   | { type: 'code'; language: string; code: string }
   | { type: 'blockquote'; callout?: CalloutKind; blocks: MarkdownBlock[] }
   | { type: 'list'; ordered: boolean; start: number; listType?: '1' | 'a' | 'A' | 'i' | 'I'; items: MarkdownListItem[] }
-  | { type: 'table'; headers: string[]; aligns: TableAlign[]; rows: string[][] }
+  | { type: 'table'; headers: string[]; headerSpans?: SourceLineSpan[]; aligns: TableAlign[]; rows: string[][]; rowCellSpans?: SourceLineSpan[][] }
   | { type: 'hr' }
+
+interface IndexedLine {
+  text: string
+  start: number
+}
+
+function splitLinesWithOffsets(markdown: string): IndexedLine[] {
+  const result: IndexedLine[] = []
+  let lineStart = 0
+  let i = 0
+  while (i < markdown.length) {
+    const ch = markdown[i]
+    if (ch === '\r' || ch === '\n') {
+      result.push({ text: markdown.slice(lineStart, i), start: lineStart })
+      if (ch === '\r' && markdown[i + 1] === '\n') i += 2
+      else i += 1
+      lineStart = i
+    } else {
+      i += 1
+    }
+  }
+  result.push({ text: markdown.slice(lineStart), start: lineStart })
+  return result
+}
 
 function isTableSeparatorLine(line: string): boolean {
   const trimmed = line.trim()
@@ -117,11 +147,34 @@ function isTableSeparatorLine(line: string): boolean {
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()))
 }
 
+function splitTableRowWithSpans(line: string, lineStart: number): { cells: string[]; spans: SourceLineSpan[] } {
+  let lead = 0
+  while (lead < line.length && /\s/.test(line[lead])) lead++
+  let trail = line.length
+  while (trail > lead && /\s/.test(line[trail - 1])) trail--
+  if (lead < trail && line[lead] === '|') lead++
+  if (trail > lead && line[trail - 1] === '|') trail--
+
+  const cells: string[] = []
+  const spans: SourceLineSpan[] = []
+  let cursor = lead
+  while (cursor <= trail) {
+    const pipeIdx = line.indexOf('|', cursor)
+    const rawEnd = pipeIdx === -1 || pipeIdx > trail ? trail : pipeIdx
+    let cellStart = cursor
+    let cellEnd = rawEnd
+    while (cellStart < cellEnd && /\s/.test(line[cellStart])) cellStart++
+    while (cellEnd > cellStart && /\s/.test(line[cellEnd - 1])) cellEnd--
+    cells.push(line.slice(cellStart, cellEnd))
+    spans.push({ start: lineStart + cellStart, end: lineStart + cellEnd })
+    if (pipeIdx === -1 || pipeIdx >= trail) break
+    cursor = pipeIdx + 1
+  }
+  return { cells, spans }
+}
+
 function splitTableRow(line: string): string[] {
-  let trimmed = line.trim()
-  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
-  return trimmed.split('|').map((cell) => cell.trim())
+  return splitTableRowWithSpans(line, 0).cells
 }
 
 function parseTableAligns(separatorLine: string): TableAlign[] {
@@ -160,15 +213,15 @@ function parseMarkdownListMarker(marker: string): { ordered: boolean; start: num
   return null
 }
 const TASK_MARKER_REGEX = /^\[([ xX])\]\s+(.*)$/
-const CALLOUT_MARKER_REGEX = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i
+const CALLOUT_MARKER_REGEX = /^(\s*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i
 
-export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+function parseMarkdownIndexedLines(lines: IndexedLine[], includeSourceSpans: boolean): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = []
   let i = 0
 
   while (i < lines.length) {
-    const line = lines[i]
+    const entry = lines[i]
+    const line = entry.text
 
     if (!line.trim()) {
       i++
@@ -185,7 +238,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       i++
       const codeLines: string[] = []
       while (i < lines.length) {
-        const closeLine = lines[i]
+        const closeLine = lines[i].text
         const closeMatch = closeLine.match(/^\s*(`{3,}|~{3,})\s*$/)
         if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
           i++
@@ -215,40 +268,65 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     }
 
     // Table
-    if (line.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
-      const headers = splitTableRow(line)
-      const aligns = parseTableAligns(lines[i + 1])
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1].text)) {
+      const headerRow = splitTableRowWithSpans(line, entry.start)
+      const aligns = parseTableAligns(lines[i + 1].text)
       i += 2
       const rows: string[][] = []
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-        rows.push(splitTableRow(lines[i]))
+      const rowCellSpans: SourceLineSpan[][] = []
+      while (i < lines.length && lines[i].text.trim() && lines[i].text.includes('|')) {
+        const parsedRow = splitTableRowWithSpans(lines[i].text, lines[i].start)
+        rows.push(parsedRow.cells)
+        rowCellSpans.push(parsedRow.spans)
         i++
       }
-      blocks.push({ type: 'table', headers, aligns, rows })
+      blocks.push({
+        type: 'table',
+        headers: headerRow.cells,
+        ...(includeSourceSpans ? { headerSpans: headerRow.spans } : {}),
+        aligns,
+        rows,
+        ...(includeSourceSpans ? { rowCellSpans } : {}),
+      })
       continue
     }
 
     // Blockquote
     if (/^\s*>\s?/.test(line)) {
-      const quoteLines: string[] = []
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''))
+      const quoteLines: IndexedLine[] = []
+      while (i < lines.length && /^\s*>\s?/.test(lines[i].text)) {
+        const prefixMatch = lines[i].text.match(/^\s*>\s?/)
+        const prefixLen = prefixMatch ? prefixMatch[0].length : 0
+        quoteLines.push({
+          text: lines[i].text.slice(prefixLen),
+          start: lines[i].start + prefixLen,
+        })
         i++
       }
       let callout: CalloutKind | undefined
       if (quoteLines.length > 0) {
-        const calloutMatch = quoteLines[0].trim().match(CALLOUT_MARKER_REGEX)
+        const firstLineText = quoteLines[0].text
+        const calloutMatch = firstLineText.match(CALLOUT_MARKER_REGEX)
         if (calloutMatch) {
-          callout = calloutMatch[1].toUpperCase() as CalloutKind
-          const restFirstLine = calloutMatch[2].trim()
-          if (restFirstLine) quoteLines[0] = restFirstLine
-          else quoteLines.shift()
+          callout = calloutMatch[2].toUpperCase() as CalloutKind
+          const restRaw = calloutMatch[3]
+          const restTrimmed = restRaw.trim()
+          if (restTrimmed) {
+            const restOffset = firstLineText.length - restRaw.length
+            const leadingSpaces = restRaw.length - restRaw.trimStart().length
+            quoteLines[0] = {
+              text: restTrimmed,
+              start: quoteLines[0].start + restOffset + leadingSpaces,
+            }
+          } else {
+            quoteLines.shift()
+          }
         }
       }
       blocks.push({
         type: 'blockquote',
         ...(callout ? { callout } : {}),
-        blocks: parseMarkdownBlocks(quoteLines.join('\n')),
+        blocks: parseMarkdownIndexedLines(quoteLines, includeSourceSpans),
       })
       continue
     }
@@ -262,7 +340,8 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       const items: MarkdownListItem[] = []
 
       while (i < lines.length) {
-        const currentLine = lines[i]
+        const currentEntry = lines[i]
+        const currentLine = currentEntry.text
         const itemMatch = currentLine.match(LIST_LINE_REGEX)
         const parsedItemMarker = itemMatch ? parseMarkdownListMarker(itemMatch[2]) : null
         if (!itemMatch || !parsedItemMarker) break
@@ -270,28 +349,41 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
         if (indent < baseIndent || (indent === baseIndent && parsedItemMarker.ordered !== ordered)) break
 
         if (indent > baseIndent) {
-          const childLines: string[] = []
+          const childLines: IndexedLine[] = []
           while (i < lines.length) {
-            const subLine = lines[i]
+            const subEntry = lines[i]
+            const subLine = subEntry.text
             const subMatch = subLine.match(LIST_LINE_REGEX)
             if (!subMatch || !parseMarkdownListMarker(subMatch[2]) || subMatch[1].length <= baseIndent) break
-            childLines.push(subLine.slice(Math.min(subMatch[1].length, baseIndent + 2)))
+            const stripLen = Math.min(subMatch[1].length, baseIndent + 2)
+            childLines.push({
+              text: subLine.slice(stripLen),
+              start: subEntry.start + stripLen,
+            })
             i++
           }
           if (items.length > 0) {
-            items[items.length - 1].children = parseMarkdownBlocks(childLines.join('\n'))
+            items[items.length - 1].children = parseMarkdownIndexedLines(childLines, includeSourceSpans)
           }
           continue
         }
 
         let itemText = itemMatch[3]
+        let textCol = currentLine.length - itemText.length
         let checked: boolean | undefined
         const taskMatch = itemText.match(TASK_MARKER_REGEX)
         if (taskMatch) {
           checked = taskMatch[1].toLowerCase() === 'x'
+          textCol += itemText.length - taskMatch[2].length
           itemText = taskMatch[2]
         }
-        items.push({ text: itemText, ...(checked !== undefined ? { checked } : {}) })
+        items.push({
+          text: itemText,
+          ...(includeSourceSpans
+            ? { textSpan: { start: currentEntry.start + textCol, end: currentEntry.start + textCol + itemText.length } }
+            : {}),
+          ...(checked !== undefined ? { checked } : {}),
+        })
         i++
       }
 
@@ -301,9 +393,11 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 
     // Paragraph
     const paragraphLines: string[] = [line]
+    const lineSpans: SourceLineSpan[] = [{ start: entry.start, end: entry.start + line.length }]
     i++
     while (i < lines.length) {
-      const next = lines[i]
+      const nextEntry = lines[i]
+      const next = nextEntry.text
       if (
         !next.trim() ||
         FENCE_OPEN_REGEX.test(next) ||
@@ -311,17 +405,29 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
         HR_REGEX.test(next.trim()) ||
         /^\s*>\s?/.test(next) ||
         LIST_LINE_REGEX.test(next) ||
-        (next.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))
+        (next.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1].text))
       ) {
         break
       }
       paragraphLines.push(next)
+      lineSpans.push({ start: nextEntry.start, end: nextEntry.start + next.length })
       i++
     }
-    blocks.push({ type: 'paragraph', text: paragraphLines.join('\n') })
+    blocks.push({
+      type: 'paragraph',
+      text: paragraphLines.join('\n'),
+      ...(includeSourceSpans ? { lineSpans } : {}),
+    })
   }
 
   return blocks
+}
+
+export function parseMarkdownBlocks(
+  markdown: string,
+  options?: { includeSourceSpans?: boolean },
+): MarkdownBlock[] {
+  return parseMarkdownIndexedLines(splitLinesWithOffsets(markdown), Boolean(options?.includeSourceSpans))
 }
 
 export function isSafeMarkdownHref(href: string): boolean {

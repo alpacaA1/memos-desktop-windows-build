@@ -243,4 +243,141 @@ describe('MarkdownPreview', () => {
     expect(findMarks).toHaveLength(2)
     expect(findMarks[0].textContent).toBe('90 秒')
   })
+
+  it('highlights selected text via right-click context menu and supports cross-paragraph highlight', async () => {
+    const body = '第一段需要重点关注。\n\n第二段也要记住。'
+    const onChangeBody = vi.fn()
+    await act(async () => {
+      root.render(<MarkdownPreview title="阅读" body={body} onChangeBody={onChangeBody} />)
+    })
+
+    const segs = container.querySelectorAll('[data-md-seg-start]')
+    expect(segs).toHaveLength(2)
+    const firstTextNode = segs[0].firstChild as Text
+    const secondTextNode = segs[1].firstChild as Text
+
+    const range = document.createRange()
+    range.setStart(firstTextNode, 3)
+    range.setEnd(secondTextNode, 5)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+
+    const preview = container.querySelector('.main-markdown-preview') as HTMLElement
+    await act(async () => {
+      preview.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 }))
+    })
+
+    const menu = document.body.querySelector('.memo-preview-context-menu') as HTMLElement | null
+    expect(menu).toBeTruthy()
+    const buttons = Array.from(menu!.querySelectorAll('button'))
+    expect(buttons.map((b) => b.textContent)).toEqual(['高亮', '复制'])
+
+    await act(async () => {
+      buttons[0].click()
+    })
+
+    expect(onChangeBody).toHaveBeenCalledWith('第一段==需要重点关注。==\n\n==第二段也要==记住。')
+    expect(document.body.querySelector('.memo-preview-context-menu')).toBeNull()
+  })
+
+  it('does not open highlight menu when only heading or code block text is selected', async () => {
+    const body = '## 章节标题\n\n```ts\nconst answer = 42\n```'
+    const onChangeBody = vi.fn()
+    await act(async () => {
+      root.render(<MarkdownPreview title="文档" body={body} onChangeBody={onChangeBody} />)
+    })
+
+    const heading = container.querySelector('h2.memo-md-heading') as HTMLElement
+    const range = document.createRange()
+    range.selectNodeContents(heading.firstChild as Text)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+
+    const preview = container.querySelector('.main-markdown-preview') as HTMLElement
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 80 })
+    await act(async () => {
+      preview.dispatchEvent(event)
+    })
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.body.querySelector('.memo-preview-context-menu')).toBeNull()
+  })
+
+  it('unhighlights an existing mark when right-clicking it directly without selection', async () => {
+    const body = '这一句 ==已经高亮== 了。'
+    const onChangeBody = vi.fn()
+    await act(async () => {
+      root.render(<MarkdownPreview title="取消高亮" body={body} onChangeBody={onChangeBody} />)
+    })
+
+    window.getSelection()?.removeAllRanges()
+    const mark = container.querySelector('mark.memo-md-mark') as HTMLElement
+    expect(mark).toBeTruthy()
+
+    await act(async () => {
+      mark.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 120 }))
+    })
+
+    const menu = document.body.querySelector('.memo-preview-context-menu') as HTMLElement | null
+    expect(menu).toBeTruthy()
+    const buttons = Array.from(menu!.querySelectorAll('button'))
+    expect(buttons.map((b) => b.textContent)).toEqual(['取消高亮', '复制高亮内容'])
+
+    await act(async () => {
+      buttons[0].click()
+    })
+
+    expect(onChangeBody).toHaveBeenCalledWith('这一句 已经高亮 了。')
+  })
+
+  it('expands a table into a wide modal dialog, supports highlighting inside it, and closes on Escape', async () => {
+    const body = '| 观察角度 | 历史数据 | 解释边界 |\n| --- | --- | --- |\n| 按运行看压缩 | 53 / 69，约 77% | 压缩常见 |'
+    const onChangeBody = vi.fn()
+    await act(async () => {
+      root.render(<MarkdownPreview title="数据表" body={body} onChangeBody={onChangeBody} />)
+    })
+
+    const expandBtn = container.querySelector('button.memo-md-table-expand-btn') as HTMLButtonElement | null
+    expect(expandBtn).toBeTruthy()
+
+    await act(async () => {
+      expandBtn!.click()
+    })
+
+    const dialog = document.body.querySelector('.memo-table-lightbox-overlay') as HTMLElement | null
+    expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).toContain('3 列 · 1 行')
+
+    const dialogCell = dialog!.querySelector('tbody td:nth-child(2)') as HTMLElement
+    expect(dialogCell).toBeTruthy()
+    const cellText = dialogCell.firstChild as Text
+    const range = document.createRange()
+    range.setStart(cellText, 0)
+    range.setEnd(cellText, 7)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+
+    const scrollWrap = dialog!.querySelector('.memo-table-lightbox-scroll') as HTMLElement
+    await act(async () => {
+      scrollWrap.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))
+    })
+
+    const menu = document.body.querySelector('.memo-preview-context-menu') as HTMLElement | null
+    expect(menu).toBeTruthy()
+    const highlightBtn = menu!.querySelector('button') as HTMLButtonElement
+    await act(async () => {
+      highlightBtn.click()
+    })
+    expect(onChangeBody).toHaveBeenCalledWith(
+      '| 观察角度 | 历史数据 | 解释边界 |\n| --- | --- | --- |\n| 按运行看压缩 | ==53 / 69==，约 77% | 压缩常见 |',
+    )
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(document.body.querySelector('.memo-table-lightbox-overlay')).toBeNull()
+  })
 })

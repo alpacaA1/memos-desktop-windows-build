@@ -24,6 +24,8 @@ pub struct ImportedImage {
 #[serde(rename_all = "camelCase")]
 pub struct UrlImportResult {
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     pub markdown: String,
     pub images: Vec<ImportedImage>,
     pub source_url: String,
@@ -35,13 +37,14 @@ struct JsImportPayload {
     ok: bool,
     error: Option<String>,
     title: Option<String>,
+    author: Option<String>,
     markdown: Option<String>,
     images: Option<Vec<ImportedImage>>,
     source_url: Option<String>,
 }
 
 #[cfg(not(target_os = "android"))]
-fn build_extractor_script(port: u16) -> String {
+fn build_extractor_script(port: u16, include_images: bool) -> String {
     let script = r#"
 (function() {
   if (window !== window.top) return;
@@ -49,6 +52,7 @@ fn build_extractor_script(port: u16) -> String {
   window.__MEMOS_URL_IMPORT_STARTED__ = true;
 
   const CALLBACK_PORT = __MEMOS_PORT__;
+  const INCLUDE_IMAGES = __MEMOS_INCLUDE_IMAGES__;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   async function sendPayload(payload) {
@@ -225,6 +229,7 @@ fn build_extractor_script(port: u16) -> String {
   }
 
   async function captureImageElement(img, key, index) {
+    if (!INCLUDE_IMAGES) return null;
     if (!img || isDecorativeArticleImg(img)) return null;
 
     let realSrc = resolveRealImageUrl(img);
@@ -328,6 +333,7 @@ fn build_extractor_script(port: u16) -> String {
   }
 
   async function captureImageFromBlock(blockEl, key, index) {
+    if (!INCLUDE_IMAGES) return null;
     if (!blockEl) return null;
     let img = blockEl.tagName && blockEl.tagName.toLowerCase() === 'img'
       ? blockEl
@@ -1057,12 +1063,18 @@ fn build_extractor_script(port: u16) -> String {
   }
 
   async function extractWeixinArticle() {
+    if (/wappoc_appmsgcaptcha/i.test(location.pathname)) {
+      return null;
+    }
     for (let i = 0; i < 30; i++) {
       const contentEl = document.querySelector('#js_content');
       if (contentEl && (contentEl.children.length > 0 || (contentEl.textContent || '').trim().length > 0)) {
         break;
       }
       await sleep(200);
+    }
+    if (/wappoc_appmsgcaptcha/i.test(location.pathname)) {
+      return null;
     }
     const root = document.querySelector('#js_content, .rich_media_content');
     if (!root) {
@@ -1077,7 +1089,18 @@ fn build_extractor_script(port: u16) -> String {
       .replace(/[\u200B-\u200D\uFEFF\r\n]+/g, ' ')
       .trim() || '导入的公众号文章';
 
-    return extractStructuredArticle(root, title);
+    const author = (
+      (document.querySelector('#js_name')?.textContent || '').trim() ||
+      (document.querySelector('#js_author_name')?.textContent || '').trim()
+    )
+      .replace(/[\u200B-\u200D\uFEFF\r\n]+/g, ' ')
+      .trim();
+
+    const result = await extractStructuredArticle(root, title);
+    if (author) {
+      result.author = author;
+    }
+    return result;
   }
 
   async function extractGenericArticle() {
@@ -1108,7 +1131,9 @@ fn build_extractor_script(port: u16) -> String {
 
       if (isWeixin) {
         const res = await extractWeixinArticle();
-        await sendPayload(res);
+        if (res) {
+          await sendPayload(res);
+        }
         return;
       }
 
@@ -1156,7 +1181,9 @@ fn build_extractor_script(port: u16) -> String {
   void run();
 })();
 "#;
-    script.replace("__MEMOS_PORT__", &port.to_string())
+    script
+        .replace("__MEMOS_PORT__", &port.to_string())
+        .replace("__MEMOS_INCLUDE_IMAGES__", if include_images { "true" } else { "false" })
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1170,8 +1197,13 @@ fn parse_payload(raw: &str) -> Result<UrlImportResult, String> {
     if markdown.is_empty() {
         return Err("未能从该链接提取到正文内容（可能需要登录或页面为空）".into());
     }
+    let author = parsed
+        .author
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Ok(UrlImportResult {
         title: parsed.title.unwrap_or_else(|| "导入文档".into()),
+        author,
         markdown,
         images: parsed.images.unwrap_or_default(),
         source_url: parsed.source_url.unwrap_or_default(),
@@ -1244,6 +1276,15 @@ fn read_http_post_body(mut stream: std::net::TcpStream) -> Option<String> {
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn import_url_markdown(app: AppHandle, url: String) -> Result<UrlImportResult, String> {
+    import_url_with_options(app, url, true).await
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) async fn import_url_with_options(
+    app: AppHandle,
+    url: String,
+    include_images: bool,
+) -> Result<UrlImportResult, String> {
     let trimmed = url.trim();
     let parsed_url = tauri::Url::parse(trimmed).map_err(|_| "请输入有效的 http:// 或 https:// 链接")?;
     if !matches!(parsed_url.scheme(), "http" | "https") || parsed_url.host_str().is_none() {
@@ -1262,7 +1303,7 @@ pub async fn import_url_markdown(app: AppHandle, url: String) -> Result<UrlImpor
         .map(|d| d.as_millis())
         .unwrap_or(0));
 
-    let script = build_extractor_script(port);
+    let script = build_extractor_script(port, include_images);
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed_url))
         .title("正在导入文档与图片（完成后自动关闭）…")
         .inner_size(920.0, 680.0)
@@ -1313,7 +1354,12 @@ pub async fn import_url_markdown(app: AppHandle, url: String) -> Result<UrlImpor
     let _ = window.close();
     match poll_result {
         Ok(mut result) => {
-            if result.images.iter().any(|img| img.base64_data.is_empty()) {
+            if !include_images {
+                for img in result.images.drain(..) {
+                    result.markdown =
+                        strip_unresolved_image_placeholder(&result.markdown, &img.alt, &img.key);
+                }
+            } else if result.images.iter().any(|img| img.base64_data.is_empty()) {
                 result = tauri::async_runtime::spawn_blocking(move || {
                     fill_missing_remote_images(&mut result);
                     result

@@ -110,8 +110,9 @@ export function renderMarkdownHighlight(
   findQuery = '',
   activeMatchIndex = -1,
 ): React.ReactNode {
-  const segments = tokenizeMarkdownHighlight(text)
-  const matches = findQuery ? findTextMatches(text, findQuery) : []
+  const normalizedText = text.replace(/\r\n?/g, '\n')
+  const segments = tokenizeMarkdownHighlight(normalizedText)
+  const matches = findQuery ? findTextMatches(normalizedText, findQuery) : []
 
   if (!matches.length) {
     return (
@@ -125,7 +126,7 @@ export function renderMarkdownHighlight(
             </span>
           ),
         )}
-        {text.endsWith('\n') || text.length === 0 ? '\u200b' : null}
+        {normalizedText.endsWith('\n') || normalizedText.length === 0 ? '\u200b' : null}
       </>
     )
   }
@@ -189,7 +190,7 @@ export function renderMarkdownHighlight(
   return (
     <>
       {nodes}
-      {text.endsWith('\n') || text.length === 0 ? '\u200b' : null}
+      {normalizedText.endsWith('\n') || normalizedText.length === 0 ? '\u200b' : null}
     </>
   )
 }

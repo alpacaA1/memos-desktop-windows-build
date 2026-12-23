@@ -441,6 +441,11 @@ export function MemoSidePane({
               <MarkdownPreview
                 title={title}
                 body={detail}
+                onChangeBody={
+                  !disabled && !isConflicted
+                    ? (nextDetail) => onEditBody(memo, editMemoDetail(memo.body, nextDetail))
+                    : undefined
+                }
                 resolveMemoLink={resolveMemoLink}
                 onOpenMemoLink={onOpenMemoLink}
               />

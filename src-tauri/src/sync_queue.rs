@@ -979,7 +979,7 @@ fn with_current_memo_at<T>(
     write().map(Some)
 }
 
-fn memo_heads<'a>(
+pub(crate) fn memo_heads<'a>(
     changes: &'a [serde_json::Value],
     id: Option<&str>,
 ) -> Result<Vec<&'a serde_json::Value>, String> {

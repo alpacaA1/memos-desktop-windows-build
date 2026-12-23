@@ -13,6 +13,7 @@ interface MemoQuickPreviewDrawerProps {
   onGoBack: () => void
   onOpenInEditor: (memo: SavedMemoEntry) => void
   onOpenInSidePane?: (memo: SavedMemoEntry) => void
+  onEditDetail?: (memo: SavedMemoEntry, nextDetail: string) => void
   onClose: () => void
 }
 
@@ -33,13 +34,14 @@ export function MemoQuickPreviewDrawer({
   onGoBack,
   onOpenInEditor,
   onOpenInSidePane,
+  onEditDetail,
   onClose,
 }: MemoQuickPreviewDrawerProps) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      // 若预览内打开了大图灯箱，先交给灯箱自己关闭
-      if (document.querySelector('.memo-lightbox-overlay')) return
+      // 若预览内打开了大图灯箱或右键菜单，先交给它们自己关闭
+      if (document.querySelector('.memo-lightbox-overlay, .memo-preview-context-menu')) return
       event.preventDefault()
       onClose()
     }
@@ -129,6 +131,7 @@ export function MemoQuickPreviewDrawer({
             <MarkdownPreview
               title={title}
               body={detail}
+              onChangeBody={onEditDetail ? (nextDetail) => onEditDetail(memo, nextDetail) : undefined}
               resolveMemoLink={resolveMemoLink}
               onOpenMemoLink={onOpenMemoLink}
             />

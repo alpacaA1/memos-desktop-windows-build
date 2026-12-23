@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { tokenizeMarkdownHighlight } from './markdown-highlight'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { renderMarkdownHighlight, tokenizeMarkdownHighlight } from './markdown-highlight'
 
 describe('markdown-highlight', () => {
   it('preserves every character 1:1 and highlights headings, code blocks, and inline syntax', () => {
@@ -61,5 +62,11 @@ describe('markdown-highlight', () => {
     expect(segments).toContainEqual({ text: '`<mark>源码</mark>`', kind: 'inline-code' })
     expect(segments).toContainEqual({ text: '注意：', kind: 'quote' })
     expect(segments).toContainEqual({ text: '联调基准为 90 秒', kind: 'mark' })
+  })
+
+  it('normalizes CRLF line endings in renderMarkdownHighlight to match textarea line breaks', () => {
+    const html = renderToStaticMarkup(renderMarkdownHighlight('第一行\r\n第二行\r\n', '第二行', 0))
+    expect(html).not.toContain('\r')
+    expect(html).toContain('第一行\n<mark data-editor-match-index="0" class="memo-hl-find is-active">第二行</mark>\n\u200b')
   })
 })

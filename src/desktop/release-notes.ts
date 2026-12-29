@@ -1,5 +1,12 @@
 export const desktopReleaseNotes = [
   {
+    version: '0.3.8',
+    changes: [
+      { title: 'Windows 资源管理器支持空格预览 Markdown', description: '保持 Memos Desktop 运行时，在 Windows 资源管理器（兼容 Win11 多标签页）或桌面选中 .md 文件按空格，即可弹出与 Memo 一致的阅读预览窗，再按空格或 Esc 关闭；可在「设置 → 通用 → 文件预览」中关闭或切换为 Alt + Space 避免与 QuickLook / PowerToys 冲突。' },
+      { title: 'macOS 访达支持 Markdown 快速查看', description: '启用 Memos Markdown Preview 后，在访达选中 .md 文件按空格，即可按 Memo 的排版查看正文、表格、代码块和任务清单。' },
+    ],
+  },
+  {
     version: '0.3.7',
     changes: [
       { title: '左侧文件夹栏新增按日期筛选与设置开关', description: '在左侧文件夹栏底部新增单行日期筛选栏（今天、近 7 天与日历选日期图标），支持与文件夹叠加筛选并自动跟随当前排序字段（创建时间 / 修改时间）；可在「设置 → 通用 → 阅读与编辑」中随时开启或关闭「文件夹日期筛选」。' },

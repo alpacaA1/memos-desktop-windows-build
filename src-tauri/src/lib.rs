@@ -35,6 +35,8 @@ mod return_store;
 #[cfg(not(target_os = "android"))]
 mod global_shortcuts;
 #[cfg(not(target_os = "android"))]
+mod windows_quicklook;
+#[cfg(not(target_os = "android"))]
 mod url_import;
 #[cfg(not(target_os = "android"))]
 mod local_update;
@@ -1173,6 +1175,7 @@ pub fn run() {
         .manage(periodic_backup::PeriodicBackupState::default())
         .manage(return_store::ReturnStoreState::default())
         .manage(global_shortcuts::ShortcutState::default())
+        .manage(windows_quicklook::WindowsQuickLookState::default())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_FLAG]),
@@ -1450,6 +1453,7 @@ pub fn run() {
             }
 
             global_shortcuts::init(app.handle());
+            windows_quicklook::init(app.handle());
             local_api::init(app.handle());
 
             // 系统托盘菜单
@@ -1599,6 +1603,11 @@ pub fn run() {
             global_shortcuts::get_capture_shortcut_status,
             global_shortcuts::set_capture_shortcuts,
             global_shortcuts::set_capture_shortcut_recording,
+            windows_quicklook::get_windows_quicklook_status,
+            windows_quicklook::set_windows_quicklook_config,
+            windows_quicklook::get_quicklook_preview_state,
+            windows_quicklook::close_quicklook_preview,
+            windows_quicklook::open_quicklook_preview_external,
             url_import::import_url_markdown,
             footprint_net::expand_map_short_url,
             footprint_net::search_amap_poi,
@@ -1625,12 +1634,14 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         } else if let tauri::RunEvent::Exit = event {
+            windows_quicklook::cleanup();
             local_api::cleanup(app_handle);
         }
     });
     #[cfg(not(target_os = "macos"))]
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            windows_quicklook::cleanup();
             local_api::cleanup(app_handle);
         }
     });

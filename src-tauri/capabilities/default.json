@@ -6,7 +6,8 @@
     "main",
     "library",
     "return",
-    "return-capture"
+    "return-capture",
+    "quicklook-preview"
   ],
   "permissions": [
     "core:default"

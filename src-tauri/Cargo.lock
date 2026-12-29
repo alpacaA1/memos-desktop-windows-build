@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "memos-desktop"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "log",
  "serde",
@@ -1829,6 +1829,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-autostart",
  "window-vibrancy",
+ "windows",
 ]
 
 [[package]]

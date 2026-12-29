@@ -1,0 +1,154 @@
+.quicklook-window {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  color: var(--foreground);
+  overflow: hidden;
+}
+
+.quicklook-header {
+  flex: none;
+  min-height: 44px;
+  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  user-select: none;
+}
+
+.quicklook-file-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.quicklook-filename {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quicklook-subtitle {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--secondary-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quicklook-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quicklook-hint {
+  font-size: 11.5px;
+  color: var(--secondary-foreground);
+  margin-right: 4px;
+}
+
+.quicklook-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.quicklook-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.quicklook-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.quicklook-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.quicklook-btn.is-primary {
+  background: var(--ring);
+  border-color: var(--ring);
+  color: var(--primary-foreground);
+}
+
+.quicklook-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.quicklook-banner {
+  flex: none;
+  padding: 7px 16px;
+  font-size: 12px;
+  color: var(--danger);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.quicklook-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--card);
+}
+
+.quicklook-markdown {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 6vw, 56px) 36px;
+  font-size: 16px;
+}
+
+.quicklook-markdown > :first-child {
+  margin-top: 0;
+}
+
+.quicklook-markdown .memo-md-task-item {
+  display: list-item;
+}
+
+.quicklook-markdown .memo-md-task-checkbox {
+  margin-right: 7px;
+  color: var(--ring);
+}
+
+.quicklook-empty,
+.quicklook-error-state {
+  min-height: 220px;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+  color: var(--secondary-foreground);
+  font-size: 13.5px;
+}
+
+@media (max-width: 540px) {
+  .quicklook-hint {
+    display: none;
+  }
+}

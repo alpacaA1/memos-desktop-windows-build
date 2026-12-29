@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import { createPortal } from 'react-dom'
 import { MermaidDiagram } from './MermaidDiagram'
 import {
+  CALLOUT_LABELS,
   findTextMatches,
   isSafeMarkdownHref,
   isSafeMarkdownImageSrc,
@@ -9,7 +10,6 @@ import {
   parseMarkdownBlocks,
   parseMemoPhotoUri,
   tokenizeCode,
-  type CalloutKind,
   type MarkdownBlock,
   type MarkdownInlineToken,
   type SourceLineSpan,
@@ -51,14 +51,6 @@ interface InlineRenderHooks {
 
 interface MatchCounter {
   current: number
-}
-
-const CALLOUT_LABELS: Record<CalloutKind, string> = {
-  NOTE: '提示',
-  TIP: '技巧',
-  IMPORTANT: '重要',
-  WARNING: '注意',
-  CAUTION: '警告',
 }
 
 function renderHighlightedText(

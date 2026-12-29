@@ -21,6 +21,7 @@ import { createLocalBackup, getLocalDataInventory, type LocalDataInventory } fro
 import { BrandGlyph } from '../shared/BrandGlyph'
 import { DeleteConfirmation } from './DeleteConfirmation'
 import { CaptureShortcutSettings, type CaptureShortcutSettingsHandle } from './CaptureShortcutSettings'
+import { WindowsQuickLookSettings } from './WindowsQuickLookSettings'
 import { ChevronIcon } from './ChevronIcon'
 import { FontPicker, type FontPresetOption } from './FontPicker'
 import { DEFAULT_UI_FONT_STACK, MEMO_PRESET_FONT_STACKS, listSystemFonts, resolveMemoFontStack, resolveUiFontStack } from '../shared/fonts'
@@ -1042,6 +1043,8 @@ export function SettingsInterface({ onMessage, onDirtyChange, onBusyChange, init
             <h3>全局快捷键</h3>
             <CaptureShortcutSettings ref={shortcutSettings} onMessage={onMessage} onDirtyChange={setShortcutsDirty} onBusyChange={setShortcutsBusy} />
           </div>
+
+          <WindowsQuickLookSettings onMessage={onMessage} />
 
           <div className="main-settings-subgroup">
             <h3>阅读与编辑</h3>

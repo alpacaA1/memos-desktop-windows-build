@@ -107,6 +107,14 @@ export interface MarkdownListItem {
 
 export type CalloutKind = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION'
 
+export const CALLOUT_LABELS: Record<CalloutKind, string> = {
+  NOTE: '提示',
+  TIP: '技巧',
+  IMPORTANT: '重要',
+  WARNING: '注意',
+  CAUTION: '警告',
+}
+
 export type MarkdownBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
   | { type: 'paragraph'; text: string; lineSpans?: SourceLineSpan[] }

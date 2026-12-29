@@ -1,5 +1,11 @@
 export const desktopReleaseNotes = [
   {
+    version: '0.3.9',
+    changes: [
+      { title: 'Windows 空格预览扩展支持 PDF、图片、Word 与 Excel', description: '在资源管理器或桌面选中图片（PNG/JPG/WebP/GIF/BMP/SVG）、PDF、Word（.docx）和 Excel（.xlsx/.xls/.ods/.csv）按空格即可离线快速预览；支持图片适应窗口/原始尺寸切换、PDF 内置阅读、Excel 多工作表切换与行列截断保护，旧版 .doc 自动提示一键用默认应用打开，并在预览窗内（含 PDF 视图）始终支持按空格或 Esc 关闭。' },
+    ],
+  },
+  {
     version: '0.3.8',
     changes: [
       { title: 'Windows 资源管理器支持空格预览 Markdown', description: '保持 Memos Desktop 运行时，在 Windows 资源管理器（兼容 Win11 多标签页）或桌面选中 .md 文件按空格，即可弹出与 Memo 一致的阅读预览窗，再按空格或 Esc 关闭；可在「设置 → 通用 → 文件预览」中关闭或切换为 Alt + Space 避免与 QuickLook / PowerToys 冲突。' },

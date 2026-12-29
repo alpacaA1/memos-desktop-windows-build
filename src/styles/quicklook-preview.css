@@ -113,6 +113,13 @@
   background: var(--card);
 }
 
+.quicklook-body.is-pdf,
+.quicklook-body.is-excel {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .quicklook-markdown {
   max-width: 980px;
   margin: 0 auto;
@@ -133,8 +140,197 @@
   color: var(--ring);
 }
 
+/* Image viewer */
+.quicklook-image-stage {
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--background);
+}
+
+.quicklook-image-stage.is-actual {
+  align-items: flex-start;
+  justify-content: flex-start;
+  overflow: auto;
+}
+
+.quicklook-image {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 88px);
+  object-fit: contain;
+  border-radius: 6px;
+  cursor: zoom-in;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+
+.quicklook-image-stage.is-actual .quicklook-image {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+  margin: auto;
+}
+
+/* PDF viewer */
+.quicklook-pdf-frame {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  border: 0;
+  background: var(--background);
+}
+
+/* Excel viewer */
+.quicklook-excel-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+}
+
+.quicklook-sheet-notice {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--secondary-foreground);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.quicklook-excel-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.quicklook-excel-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+.quicklook-excel-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--background);
+  color: var(--secondary-foreground);
+  font-weight: 600;
+  text-align: center;
+  padding: 6px 10px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.quicklook-excel-table .quicklook-excel-corner {
+  left: 0;
+  z-index: 3;
+  min-width: 40px;
+}
+
+.quicklook-excel-table .quicklook-excel-rownum {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 40px;
+  padding: 5px 8px;
+  background: var(--background);
+  color: var(--secondary-foreground);
+  font-weight: 500;
+  text-align: right;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.quicklook-excel-table td {
+  padding: 5px 10px;
+  max-width: 360px;
+  color: var(--foreground);
+  background: var(--card);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  white-space: pre-wrap;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.quicklook-excel-table tbody tr:hover td {
+  background: var(--surface-hover);
+}
+
+.quicklook-sheet-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+
+.quicklook-sheet-tab {
+  flex: none;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.quicklook-sheet-tab:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+
+.quicklook-sheet-tab.is-active {
+  background: var(--interactive-soft);
+  border-color: var(--border);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+/* Word (.docx) viewer */
+.quicklook-word-stage {
+  min-height: 100%;
+  background: var(--background);
+}
+
+.quicklook-docx-host .quicklook-docx-wrapper {
+  background: var(--background);
+  padding: 20px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.quicklook-docx-host section.quicklook-docx {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08);
+  border-radius: 4px;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0;
+}
+
 .quicklook-empty,
-.quicklook-error-state {
+.quicklook-error-state,
+.quicklook-loading-copy {
   min-height: 220px;
   padding: 32px 24px;
   display: flex;
@@ -147,7 +343,7 @@
   font-size: 13.5px;
 }
 
-@media (max-width: 540px) {
+@media (max-width: 580px) {
   .quicklook-hint {
     display: none;
   }

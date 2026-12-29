@@ -1606,6 +1606,7 @@ pub fn run() {
             windows_quicklook::get_windows_quicklook_status,
             windows_quicklook::set_windows_quicklook_config,
             windows_quicklook::get_quicklook_preview_state,
+            windows_quicklook::read_quicklook_preview_binary,
             windows_quicklook::close_quicklook_preview,
             windows_quicklook::open_quicklook_preview_external,
             url_import::import_url_markdown,

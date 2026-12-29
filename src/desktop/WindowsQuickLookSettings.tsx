@@ -52,7 +52,7 @@ export function WindowsQuickLookSettings({
       onMessage(
         updated.config.enabled
           ? updated.config.trigger === 'alt_space'
-            ? '已切换为 Alt + Space 触发 Markdown 预览（仅作用于这台电脑）'
+            ? '已切换为 Alt + Space 触发文件预览（仅作用于这台电脑）'
             : '已开启资源管理器空格预览（仅作用于这台电脑）'
           : '已关闭资源管理器空格预览',
       )
@@ -71,7 +71,7 @@ export function WindowsQuickLookSettings({
       <div className="main-settings-row">
         <span className="main-settings-row-copy">
           <span>资源管理器空格预览</span>
-          <small>在 Windows 资源管理器或桌面选中 .md 文件按快捷键直接预览（需保持本应用运行）</small>
+          <small>在 Windows 资源管理器或桌面选中 Markdown、PDF、图片、Word (.docx) 或 Excel 按快捷键快速预览（需保持本应用运行）</small>
         </span>
         <button
           type="button"

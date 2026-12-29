@@ -1,6 +1,6 @@
 [package]
 name = "memos-desktop"
-version = "0.3.8"
+version = "0.3.9"
 description = "A Tauri App"
 authors = ["you"]
 license = ""
@@ -26,6 +26,7 @@ tauri = { version = "2.11.6", features = ["devtools", "custom-protocol", "macos-
 tauri = { version = "2.11.6", features = ["tray-icon", "macos-private-api"] }
 window-vibrancy = "0.6"
 tauri-plugin-autostart = "2"
+calamine = { version = "0.41", features = ["dates"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = [

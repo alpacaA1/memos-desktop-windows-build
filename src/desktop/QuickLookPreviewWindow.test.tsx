@@ -137,7 +137,7 @@ describe('QuickLookPreviewWindow', () => {
       })
     })
     expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-preview')
-    expect(container.querySelector<HTMLIFrameElement>('iframe.quicklook-pdf-frame')?.src).toContain('blob:mock-preview')
+    expect(container.querySelector<HTMLIFrameElement>('iframe.quicklook-pdf-frame')?.src).toContain('blob:mock-preview#view=FitH')
 
     // Switch to Excel with 2 sheets
     await act(async () => {

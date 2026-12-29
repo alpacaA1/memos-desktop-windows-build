@@ -301,7 +301,7 @@ export function QuickLookPreviewWindow() {
           ) : (
             <iframe
               className="quicklook-pdf-frame"
-              src={blobUrl}
+              src={`${blobUrl}#view=FitH`}
               title={payload.filename}
             />
           )

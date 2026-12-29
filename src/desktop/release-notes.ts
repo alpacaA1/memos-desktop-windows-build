@@ -1,5 +1,11 @@
 export const desktopReleaseNotes = [
   {
+    version: '0.3.10',
+    changes: [
+      { title: '修复 Windows 空格预览窗最大化与拉伸时 PDF/文档不随窗口放大的问题', description: '补齐预览根容器宽度自适应并默认启用 PDF 适宽缩放（FitH），最大化或拉宽预览窗时 PDF、图片、Word 与 Excel 内容将完整铺满窗口；同时放开正文与表格单元格的文字选中复制。' },
+    ],
+  },
+  {
     version: '0.3.9',
     changes: [
       { title: 'Windows 空格预览扩展支持 PDF、图片、Word 与 Excel', description: '在资源管理器或桌面选中图片（PNG/JPG/WebP/GIF/BMP/SVG）、PDF、Word（.docx）和 Excel（.xlsx/.xls/.ods/.csv）按空格即可离线快速预览；支持图片适应窗口/原始尺寸切换、PDF 内置阅读、Excel 多工作表切换与行列截断保护，旧版 .doc 自动提示一键用默认应用打开，并在预览窗内（含 PDF 视图）始终支持按空格或 Esc 关闭。' },
